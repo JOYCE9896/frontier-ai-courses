@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>第二十一讲：搜索与规划 | CMU 11-768 课程笔记</title>
+    <link rel="stylesheet" href="tufte.css?v=2">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true}, {left: '$', right: '$', display: false}]});"></script>
+</head>
+<body>
+
+<nav class="top-nav">
+    <a href="20_轨迹搜索与选择.html">&larr; 上一讲</a>
+    <span>CMU 11-768: Lecture 21</span>
+    <a href="22_怎样信任你的Agent.html">下一讲 &rarr;</a>
+</nav>
+
+<article>
+    <header>
+        <h1>第二十一讲：搜索与规划</h1>
+        <p class="subtitle">从 AlphaGo 的"搜索产生训练数据"讲起，为什么这个循环在棋类上好用、在语言上难；Tree of Thoughts、Graph of Thoughts、Stream of Search；在真实环境里搜索的代价；用世界模型先想象再行动；以及 RLM、RAO、LLMCompiler、MACU、CAID 这些分解和并行的做法</p>
+        <div class="author-meta">
+            主讲：JY Koh · 2026 年 11 月 17 日（官网课表标题：Search 2: Tree Search）<br>
+            资料来源：<a href="https://www.cmu-agents.com/slides/2026-11-17-jy-koh.pdf" target="_blank">讲座幻灯片</a>（共 100 页，含附录）以及它引用的论文<br>
+            本讲没有公开录像（截至 2026 年 12 月 7 日），本文只依据幻灯片。幻灯片里标"PAPER FIGURE"的页只有论文原图，这里按页标题和论文概括。柱状图上的数字是从图上读出的。
+        </div>
+    </header>
+
+    <section>
+        <h2>一、接着上一讲</h2>
+        <!-- Slides 2–3. -->
+        <p>
+            上一讲（第二十讲）的搜索是"完整尝试"：同一个任务完整做很多遍，再重排挑一个。这一讲讲"结构化搜索"：在部分解上搜索，维护一个待探索的边界（frontier），选择下一步展开什么，学习搜索策略，预测动作的效果，协调子任务。分五部分：
+        </p>
+        <ol>
+            <li>搜索与学习：更强的规划器变成训练数据。</li>
+            <li>在语言上搜索：树、图和序列化的探索。</li>
+            <li>在环境里搜索：动作会改变一个可执行的环境。</li>
+            <li>世界模型：行动之前预测后果。</li>
+            <li>任务分解：委派工作，协调依赖。</li>
+        </ol>
+    </section>
+
+    <section>
+        <h2>二、搜索与学习</h2>
+
+        <h3>1. AI 里搜索的简史</h3>
+        <!-- Slide 5. -->
+        <ul>
+            <li>1950 到 60 年代：启发式引导前瞻。Shannon 的国际象棋程序设想，Dijkstra 和 A* 求最短路。</li>
+            <li>1970 到 90 年代：博弈树剪枝。α-β 剪枝让深蓝在 1997 年击败卡斯帕罗夫。</li>
+            <li>2010 年代：采样、学习和搜索结合。UCT，AlphaGo 用神经网络引导搜索。</li>
+            <li>2020 年代：在语言和动作上搜索。语言模型提出想法和工具动作，由搜索去探索（Tree of Thoughts、WebDreamer）。</li>
+        </ul>
+
+        <h3>2. DFS、BFS 和蒙特卡洛树搜索</h3>
+        <!-- Slides 6–12. -->
+        <p>
+            边界（frontier）存着等待访问的节点，区别只在取节点的顺序。深度优先（DFS）用栈，后进先出，一条分支走到底再回溯；广度优先（BFS）用队列，先进先出，一层访问完再下一层。
+        </p>
+        <p>
+            蒙特卡洛树搜索（MCTS，以 AlphaZero 为例，Silver 等，Science 2018）维护一棵候选走法的树，节点是状态，边是动作。每一轮四步：
+        </p>
+        <ol>
+            <li><strong>选择</strong>：从根往下选分支，依据当前策略给出的动作分布和之前的访问次数（附录给的是 PUCT 公式：价值估计加上一个和先验概率成正比、和访问次数成反比的探索项）。</li>
+            <li><strong>展开</strong>：到达叶子 A 后展开它。</li>
+            <li><strong>评估</strong>：价值网络估计 A 处的结果（早期版本还会 rollout 到底）。</li>
+            <li><strong>回传</strong>：把价值沿路径传回去，然后开始下一轮，可能走得更深，也可能换一个分支。</li>
+        </ol>
+
+        <h3>3. 专家迭代和 AlphaGo Zero</h3>
+        <!-- Slides 13–14, 97, 99. -->
+        <p>
+            专家迭代（Expert Iteration，Anthony 等，NeurIPS 2017）的循环是：神经网络策略引导树搜索，树搜索得到比策略本身更好的决策，再拿这些决策训练策略。搜索发现了更好的决策，就有了可以训练的数据。
+        </p>
+        <p>
+            AlphaGo Zero（Silver 等，Nature 2017）每走一步都做一次 MCTS，记录根节点的访问次数分布和最终胜负。训练时策略头去拟合 MCTS 的走法分布，价值头去预测自我对弈的最终结果；更新后的网络再引导下一次搜索。
+        </p>
+
+        <h3>4. 为什么这个循环在棋类上好用</h3>
+        <!-- Slide 15. -->
+        <table>
+            <tr><th>组成</th><th>棋类</th><th>对语言模型的挑战</th></tr>
+            <tr><td>状态</td><td>紧凑的棋盘局面</td><td>历史和隐藏信息</td></tr>
+            <tr><td>状态转移</td><td>精确、便宜的模拟器</td><td>工具、副作用，或者只能预测</td></tr>
+            <tr><td>动作</td><td>合法走法可以枚举</td><td>生成的文字和工具参数</td></tr>
+            <tr><td>结果</td><td>胜负明确</td><td>任务成功与否可能含糊</td></tr>
+        </table>
+    </section>
+
+    <section>
+        <h2>三、在语言上搜索</h2>
+
+        <h3>1. Tree of Thoughts：在部分解上分支</h3>
+        <!-- Slides 17–22, 83–84. -->
+        <p>
+            例子是 24 点：用 1、3、4、6 各一次算出 24。Tree of Thoughts（ToT，Yao 等，NeurIPS 2023）每一步让模型提出几个"想法"（例如先算哪两个数），每个想法对应剩下的数；评估每个分支，走进死胡同（剩下的数不可能凑出 24）就退回另一个候选；最后返回一个每个数恰好用一次的表达式（这一题的答案是 $6 \div (1 - 3/4) = 24$）。
+        </p>
+        <p>
+            ToT 把三件事分开：边界存部分解；控制器（LLM）选下一个分支；启发函数（也是 LLM）评估部分进展。想法的生成、评估和遍历方式是三个独立的选择。附录讲了官方代码里评估是怎么做的：问模型"这些数能凑出 24 吗"，解析回答最后一行的标签，impossible 记 0.001、likely 记 1、sure 记 20，这是人手定的搜索权重，不是概率；每个候选状态评估三次，权重相加，保留得分最高的 5 个（广度 5）。
+        </p>
+        <p>
+            GPT-4 在 100 道难 24 点题上的成功率（原论文表 2）：
+        </p>
+        <table>
+            <tr><th>方法</th><th>成功率</th></tr>
+            <tr><td>直接输入输出（IO）</td><td>7.3%</td></tr>
+            <tr><td>思维链（CoT）</td><td>4.0%</td></tr>
+            <tr><td>CoT 自洽性（100 个样本）</td><td>9.0%</td></tr>
+            <tr><td>ToT，广度 1</td><td>45%</td></tr>
+            <tr><td>ToT，广度 5</td><td>74%</td></tr>
+        </table>
+        <p>同一个 GPT-4，各方法的推理预算不同。</p>
+
+        <h3>2. Graph of Thoughts：有依赖的计算和聚合</h3>
+        <!-- Slides 23–26, 85–87, 100. -->
+        <p>
+            Graph of Thoughts（GoT，Besta 等，AAAI 2024）允许想法之间形成图而不只是树，信息可以在分支之间流动。排序的例子：把列表分成两半分别排序，再把两个排好的子列表合并。合并是一次 LLM 调用（"比较两个列表的头，把较小的追加上，重复，只返回合并后的列表"），产生一个新候选；聚合合并的是内容，父节点的分数不相加。每个合并结果由代码重新打分：数字出现次数多了或少了算错误，相邻的逆序算错误（不是所有逆序对）。例子里候选 A 有 1 处相邻逆序，B 多了一个 6、少了一个 7，C 完全正确，保留误差最低的，再采样修补、重新打分。
+        </p>
+        <p>
+            ChatGPT-3.5 上，每种方法 100 个输入：128 个数排序，GoT 的中位误差比 ToT 低约 62%，成本低 31% 以上；32 元素集合求交的精确成功率，IO 7%、CoT 6%、ToT 31%、ToT2（更深更窄的树）29%、GoT 43%。这些结果用的是针对各任务专门设计的图。
+        </p>
+
+        <h3>3. Stream of Search：把搜索过程本身写成文字来训练</h3>
+        <!-- Slides 27–32, 88. -->
+        <p>
+            Stream of Search（SoS，Gandhi 等，COLM 2024）把一次完整的搜索序列化成文字。倒计时游戏（Countdown）的例子，目标 24，数字 [4, 6, 7, 8]：
+        </p>
+        <ul>
+            <li>探索 4×6=24，剩 [7, 8, 24]；再探索 7+8=15，剩 [24, 15]；24+15=39 不等于 24，无解；24−15=9 也不对。</li>
+            <li>回到 [7, 8, 24]，探索 8−7=1，剩 [24, 1]；24×1=24，达到目标。</li>
+        </ul>
+        <p>
+            回溯就是继续往后写文字，之前失败的尝试都留在上下文里。整条流包含探索、失败后的恢复和最终正确的解。
+        </p>
+        <p>
+            训练：用 12 种启发式 DFS/BFS 策略合成 50 万条搜索轨迹，大约 57% 成功；从头训练一个 2.5 亿参数的 GPT-Neo，上下文 4,096 token；对完整轨迹的每个 token 做下一 token 预测，失败的探索和"无解后退回去"的那一步都在损失里。预训练之后还可以做策略改进：STaR/专家迭代（采样、过滤出验证正确的轨迹、用同样的损失再训练），或 APA 奖励优化（奖励正确解，惩罚多余的搜索展开）。
+        </p>
+        <table>
+            <tr><th>训练方式</th><th>24 点准确率（1 万道测试题，见过的目标、新的输入）</th></tr>
+            <tr><td>只用最优路径训练（OP）</td><td>25.73%</td></tr>
+            <tr><td>Stream of Search</td><td>51.27%</td></tr>
+            <tr><td>SoS + STaR</td><td>55.59%</td></tr>
+            <tr><td>SoS + APA</td><td>56.52%</td></tr>
+        </table>
+        <p>
+            OP 和 SoS 用同样的模型、同样的 50 万条数据和同样的梯度步数；在完整搜索轨迹上训练比只用最优路径高 25.54 个百分点。同一思路的另一个工作是 Searchformer（Lehnert 等，COLM 2024），在结构化规划上训练模型预测 A* 搜索的过程。
+        </p>
+    </section>
+
+    <section>
+        <h2>四、在环境里搜索</h2>
+
+        <h3>1. 有真实反馈的搜索</h3>
+        <!-- Slides 34–36. -->
+        <ul>
+            <li><strong>DeepSeek-Prover</strong>（Xin 等，ICLR 2025）在 Lean 证明状态上搜索：模型生成一段证明续写，Lean 发现错误时截断，保留 Lean 接受的步骤，从检查过的状态继续。</li>
+            <li><strong>LATS</strong>（Language Agent Tree Search，Zhou 等，ICML 2024）把推理、行动和规划结合，每次展开都可以获取环境的结果并以此为条件。</li>
+            <li><strong>Tree Search for Language Model Agents</strong>（Koh 等，2024 / TMLR 2025，讲者本人的工作）在真实网页任务上做最佳优先搜索，探索的是真实的环境状态。</li>
+        </ul>
+
+        <h3>2. 一条分支会执行真实动作</h3>
+        <!-- Slides 37–40. -->
+        <p>
+            网页任务的例子："找一个会议期间可以退款的房间"。从酒店搜索结果页打开酒店 A，看到不可退款；要试第二条分支（打开酒店 B，免费取消），就得回到之前的状态。回溯需要一个环境操作：重置环境，再重放到达那个状态的动作前缀。
+        </p>
+        <p>
+            结果（5 步的 Agent）：
+        </p>
+        <table>
+            <tr><th>基准</th><th>模型</th><th>不搜索</th><th>搜索</th></tr>
+            <tr><td>VisualWebArena</td><td>GPT-4o + SoM</td><td>18.9%</td><td>26.4%</td></tr>
+            <tr><td>WebArena</td><td>GPT-4o</td><td>15.0%</td><td>19.2%</td></tr>
+        </table>
+        <p>
+            观察到的真实转移有帮助，但重置的代价很高：重置和重放增加延迟；隐藏的服务器状态可能有影响；有些动作无法撤销。
+        </p>
+
+        <h3>3. 靠行动来搜索会改变环境</h3>
+        <!-- Slides 41–42. -->
+        <p>
+            三个问题：动作会改变世界的状态；每条分支都增加工具调用、等待和 LLM 调用；回溯不一定能完全恢复原状态。最典型的例子是结账：提交订单之前，服务器上没有订单；提交以后，页面显示"订单已确认"；按浏览器返回键回到结账表单，页面看起来和原来一样，但服务器上订单已经存在了。同一个页面背后可能是不同的世界状态。于是引出下一部分：能不能估计结果，而不是真的执行？
+        </p>
+    </section>
+
+    <section>
+        <h2>五、世界模型</h2>
+
+        <h3>1. 验证器和世界模型</h3>
+        <!-- Slides 44–45. -->
+        <p>
+            验证器读已经观察到的执行结果，输出对不对、成没成功。世界模型读当前状态加一个提议的动作，输出预测的下一个状态和奖励（MuZero，Schrittwieser 等，Nature 2020）。Ha 和 Schmidhuber（NeurIPS 2018）在一个学出来的 VizDoom 模拟器里训练控制器，也就是在模型的"梦"里学习，再拿到原游戏里测试。
+        </p>
+
+        <h3>2. 用语言模型预测状态变化</h3>
+        <!-- Slides 46–50, 89. -->
+        <p>
+            RAP（Reasoning via Planning，Hao 等，EMNLP 2023）把"提议动作"和"预测后果"分开，后者也由语言模型做。
+        </p>
+        <p>
+            WebDreamer（Gu 等）在网页上"先想象再行动"。任务：在数据存储类目里找最便宜的 512 GB 硬盘。在商店首页有三个候选动作，模型预测每个动作之后页面会变成什么，并给预测打分：点"办公用品"，会看到办公子类目，包括办公电子产品，0.4 分；点"电子产品"，会看到电脑与配件，然后是数据存储，0.8 分；输入"Disk"搜索，得到一页搜索结果，0.1 分。于是在浏览器里真的点"电子产品"，根据观察到的新页面重新规划。流程是：提出候选动作，模拟可能的状态变化，执行一个动作，然后从新的观察重新规划。
+        </p>
+        <p>
+            想象得更远反而可能降低成功率：想象出来的下一次点击可能根本不存在，预测误差会在多步中累积。WebDreamer 在 Online-Mind2Web 上（GPT-4o）的主要实验只往前看一步。
+        </p>
+
+        <h3>3. 代码世界模型</h3>
+        <!-- Slides 51–53. -->
+        <p>
+            Meta FAIR CodeGen 团队的 CWM（Code World Model，2025）是一个 320 亿参数的开放权重模型，训练它预测代码和动作怎样改变计算状态：Python 里每条语句执行后局部变量变成什么（例如执行 <code>n = 0</code> 后下一帧包含 <code>{"n": "0"}</code>），Docker 环境里每条命令或编辑产生什么输出。
+        </p>
+        <p>
+            另一条路是让可执行代码本身成为模拟器：LLM 写出或修改一个 <code>transition(state, action)</code> 函数，返回下一个状态和奖励，规划器就拿这个程序做模拟（WorldCoder，Tang、Key 和 Ellis，NeurIPS 2024；GIF-MCTS，Dainese 等，NeurIPS 2024）。要求是模型的正确性要超出已观察到的例子。
+        </p>
+
+        <h3>4. 世界模型的几种选择</h3>
+        <!-- Slide 54. -->
+        <table>
+            <tr><th>表示</th><th>例子</th><th>主要风险</th></tr>
+            <tr><td>自然语言描述的后果</td><td>RAP、WebDreamer</td><td>看似合理但错误的未来</td></tr>
+            <tr><td>学出来的执行动态</td><td>CWM</td><td>预测误差和分布偏移</td></tr>
+            <tr><td>可执行的转移程序</td><td>WorldCoder、GIF-MCTS</td><td>一条错误的规则变成一个很快的（错误）模拟器</td></tr>
+        </table>
+        <p>
+            评价一个世界模型，要看它的预测能不能改善决策。
+        </p>
+    </section>
+
+    <section>
+        <h2>六、分解与并行</h2>
+
+        <h3>1. 候选尝试和互补子任务</h3>
+        <!-- Slide 56. -->
+        <p>
+            上一讲的并行是同一个完整任务做几遍（尝试 A、尝试 B），再选择或综合答案。这一讲的并行是互补的工作：一个去收集资料，一个去跑实验，最后合并需要的输出。这就有了任务依赖。
+        </p>
+
+        <h3>2. RLM：把提示当作外部数据</h3>
+        <!-- Slides 57–60, 90. -->
+        <p>
+            Recursive Language Models（RLM，Zhang、Kraska 和 Khattab，2025/2026）把长输入放进一个持久的 REPL 里当变量（<code>prompt = long_document</code>），根模型写代码去检查、过滤、切分、计算，只通过代码访问长输入；对选中的片段可以再调用语言模型（<code>LM(snippet A)</code>），子调用解决部分上下文，返回结构化的中间结果。评测的实现里子调用是顺序执行的。
+        </p>
+        <p>
+            结果（根模型 GPT-5，子调用用 GPT-5-mini）：
+        </p>
+        <table>
+            <tr><th>方法</th><th>BrowseComp-Plus（600 到 1,100 万 token，准确率）</th><th>OOLONG-Pairs（3.2 万 token，答案集 F1）</th></tr>
+            <tr><td>直接用 GPT-5</td><td>超出上下文窗口</td><td>0.1</td></tr>
+            <tr><td>压缩（Compaction）</td><td>70.5</td><td>—</td></tr>
+            <tr><td>只用 REPL</td><td>88.0</td><td>43.9</td></tr>
+            <tr><td>RLM，递归深度 1</td><td>91.3</td><td>58.0</td></tr>
+            <tr><td>OpenCode + 卸载</td><td>94.0</td><td>—</td></tr>
+            <tr><td>RLM，递归深度 3</td><td>—</td><td>76.0</td></tr>
+        </table>
+        <p>
+            RLM 什么时候有用：选择性阅读，代码扫描语料，只把相关段落带进模型上下文；委派判断，子调用给一批批记录打标签，代码再在整个数据集上汇总；按任务选深度，在 CodeQA 上 Qwen3-Coder 只用 REPL 得 66%，递归深度 3 反而降到 44%。
+        </p>
+
+        <h3>3. RAO：学会何时、怎样委派</h3>
+        <!-- Slides 61–64. -->
+        <p>
+            Recursive Agent Optimization（RAO，Gandhi 等，2026，第十八讲也提到过）里，所有 Agent 实例是同一个共享策略的副本。父 Agent 决定委派什么子任务、给子 Agent 什么上下文、要求什么形式的输出，再聚合返回的结果；支持异步子调用。委派策略是训练出来的，有没有用取决于任务和训练信号。
+        </p>
+        <table>
+            <tr><th>基准</th><th>任务</th><th>训练过的单 Agent</th><th>RAO</th></tr>
+            <tr><td>TextCraft-Synth</td><td>合成的合成树（成功率）</td><td>73%</td><td>96%</td></tr>
+            <tr><td>Oolong-Real</td><td>长对话记录聚合（平均奖励）</td><td>0.203</td><td>0.320</td></tr>
+            <tr><td>DeepDive</td><td>多跳网页研究（成功率）</td><td>24%</td><td>40%</td></tr>
+        </table>
+        <p>
+            每个基准内用同样的主干，评测上下文 256K。在两者都解出的任务上比墙钟时间：困难的 TextCraft-Synth 上，单 Agent 180.0 秒，RAO 73.3 秒，因为独立的配方分支可以同时跑；DeepDive 上 RAO 反而更慢（图上是 13.3 秒对 233.0 秒），因为后面的搜索依赖前面的发现。RAO 学到的行为：配方越难委派得越深；在 Oolong-Real 上通常只用一层 worker 分别读不同的块。
+        </p>
+
+        <h3>4. 按依赖图调度：LLMCompiler 和 MACU</h3>
+        <!-- Slides 65–70, 94. -->
+        <p>
+            LLMCompiler（Kim 等，ICML 2024，参考 HuggingGPT，Shen 等，NeurIPS 2023）让规划器输出一张任务依赖图，某个任务需要的输入都就绪了就立刻派发。
+        </p>
+        <p>
+            规划器能揭示哪些工作可以同时做。旅行规划的例子：读懂请求之后，比较航班、比较酒店、查天气三个子任务都已就绪，可以独立并行；三者完成后合并结果，生成行程，必要时修改计划。
+        </p>
+        <p>
+            MACU（Multi-Agent Computer Use，Koh、Salakhutdinov 和 Fried，2026）由一个管理者维护一张可变的任务 DAG，规划、执行和重新规划随着证据到来持续进行。结果（worker 都是 Qwen3.6-27B，MACU 用 Opus 4.6 当管理者）：
+        </p>
+        <table>
+            <tr><th>基准</th><th>单 Agent 成功率</th><th>MACU 成功率</th><th>中位耗时（单 Agent → MACU）</th></tr>
+            <tr><td>Odysseys</td><td>8.5%</td><td>34.0%</td><td>约 110 → 162 分钟</td></tr>
+            <tr><td>Online-Mind2Web</td><td>52.2%</td><td>55.6%</td><td>18.5 → 33.6 分钟</td></tr>
+        </table>
+        <p>
+            （耗时按幻灯片附录的图读出。）质量和延迟都取决于负载：做更多有用的工作能提高准确率，同时也会拉长耗时。附录还给了 OSWorld（单 Agent 43.8%，Qwen 管理者 44.9%，Opus 管理者 48.5%）和 WebTailBench-v2 上的结果。
+        </p>
+
+        <h3>5. CAID：用隔离的工作区支持集成</h3>
+        <!-- Slides 71–73, 95. -->
+        <p>
+            CAID（Geng 和 Neubig，2026）是一个软件工程的多 Agent 系统：中央管理者给多个"工程师"Agent 分派任务，每个工程师在自己的 git worktree 里改代码，最后合并提交、跑集成测试。worktree 隔离了修改，集成时必须保持行为正确。工程师越多成本越高，多出来的 worker 需要有效的分派和集成。
+        </p>
+        <table>
+            <tr><th></th><th>MACU</th><th>CAID</th></tr>
+            <tr><td>worker 的状态</td><td>一台只能部分观察的电脑</td><td>git worktree 里的一个仓库</td></tr>
+            <tr><td>依赖</td><td>可变的任务 DAG</td><td>按依赖分派</td></tr>
+            <tr><td>交接</td><td>发现、文件、保留的观察</td><td>提交、合并、可执行的测试</td></tr>
+            <tr><td>失败方式</td><td>缺上下文或状态不兼容</td><td>冲突、集成失败</td></tr>
+        </table>
+        <p>
+            交接必须保留后续子任务需要的状态。
+        </p>
+
+        <h3>6. 并行受关键路径限制</h3>
+        <!-- Slide 74. -->
+        <p>
+            阿姆达尔定律：三个子任务 A（4 分钟）、B（3 分钟）、C（2 分钟），串行要 9 分钟；并行时理论上是最长的 4 分钟，但依赖和协调时间都会加到最长的执行路径上。
+        </p>
+    </section>
+
+    <section>
+        <h2>七、本讲小结</h2>
+        <!-- Slides 76–80. -->
+        <ol>
+            <li><strong>搜索与学习</strong>：在树上探索，选择往哪里走、走深还是换分支；把根节点的访问分布和对局结果拿来训练策略头和价值头，更新后的网络引导下一次搜索。</li>
+            <li><strong>为什么 AlphaZero 难以迁移</strong>：围棋的走法容易重访，一个合法走法身份固定；而一个新的想法可能产生一个全新的分支。而且"看起来合理"不等于"有用"，局部正确的想法不一定推进最终的解。搜索带来的决策改进必须足以抵消它的成本。（幻灯片这里引了 Eric Jang 在 Dwarkesh Podcast 上的一段话；DeepSeek-R1 论文第一版的 4.2 节也记录了 MCTS 的不成功尝试。）</li>
+            <li><strong>在环境里搜索</strong>：真实动作给出真实反馈，网页动作和证明策略都能揭示可以用来选下一条分支的观察；但要算恢复的成本，每条分支都增加工具调用和等待，重置和重放可能留下副作用。分支之前先确认能不能回到同样的世界状态。</li>
+            <li><strong>世界模型</strong>：选一个转移模型（RAP 和 WebDreamer 预测后果，CWM 预测执行轨迹），注意规划视野，预测误差会累积。用预测能否改善动作选择来评价世界模型。</li>
+            <li><strong>分解与并行</strong>：委派时只传需要的上下文（RLM、RAO 递归委派，LLMCompiler、MACU 在输入就绪时调度）；把集成当成一个任务（CAID 在 worktree 里隔离修改，再合并和跑集成测试）。关键路径限制了加速，包括协调和集成花的时间。</li>
+        </ol>
+    </section>
+
+    <footer class="document-footer">
+        <p>CMU 11-768: AI Agents · Fall 2026</p>
+        <nav class="footer-nav">
+            <a href="20_轨迹搜索与选择.html">&larr; 上一讲</a>
+            <a href="index.html">返回主目录</a>
+            <a href="22_怎样信任你的Agent.html">下一讲 &rarr;</a>
+        </nav>
+    </footer>
+</article>
+
+</body>
+</html>
