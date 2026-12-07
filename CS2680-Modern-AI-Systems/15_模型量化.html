@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>第十五讲：高效 LLM 服务（五）：模型量化 | Harvard CS2680 课程笔记</title>
+    <link rel="stylesheet" href="tufte.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true}, {left: '$', right: '$', display: false}]});"></script>
+</head>
+<body>
+
+<nav class="top-nav">
+    <a href="14_投机解码.html">&larr; 上一讲</a>
+    <span>Harvard CS2680: Lecture 15</span>
+    <a href="16_为Agent服务的系统.html">下一讲 &rarr;</a>
+</nav>
+
+<article>
+    <header>
+        <h1>第十五讲：高效 LLM 服务（五）：模型量化</h1>
+        <p class="subtitle">为什么量化，整数、浮点、HiF8 和块缩放格式，W4A16 这类记号，怎样衡量量化质量，RTN、NF4、HQQ、HIGGS 等无数据方法，GPTQ 和 AWQ 两种校准方法，LLM.int8()、SmoothQuant 和旋转处理激活离群值，KV 缓存量化，GGUF 与 llama.cpp 的量化家族，以及几个容易误导的地方</p>
+        <div class="author-meta">
+            主讲：Juncheng Yang<br>
+            资料来源：<a href="https://cs2680.seas.harvard.edu/slides/13_llm_serving_quantization.pdf" target="_blank">课件</a>（2026 年 11 月 30 日；课程不录像，本文依据课件整理。课件编号是第 13 份，本站排在第十五篇。课件里有些公式在导出时丢了字符，本文按上下文和所引论文补全，标"进阶"的几页只做概述）
+        </div>
+    </header>
+
+    <section>
+        <h2>一、开头的通知</h2>
+        <!-- Slides 2–4. -->
+        <p>
+            海报展示安排在本周三和下周一，要留够打印和取件的时间。"我怎样使用 Claude Code"的反馈可以拿附加分，已经过期的发邮件补交，附加分减为 0.1 到 0.5 分。课件第 3 页给了一张不含作业 5 和期末项目的成绩分布图，回答"我能不能拿 A、能不能及格"。
+        </p>
+        <p>
+            本讲内容：数值格式；模型量化，包括训练后量化（PTQ）、量化感知训练和低精度训练；KV 缓存量化；实际部署中的量化，以 GGUF 和 llama.cpp 为例。
+        </p>
+    </section>
+
+    <section>
+        <h2>二、为什么量化</h2>
+        <!-- Slides 6–8. -->
+        <p>
+            <strong>省显存。</strong>Llama-3-70B 的权重：
+        </p>
+        <table>
+            <tr><th>格式</th><th>每权重位数</th><th>权重大小</th></tr>
+            <tr><td>FP32</td><td>32</td><td>280 GB</td></tr>
+            <tr><td>BF16 / FP16</td><td>16</td><td>140 GB</td></tr>
+            <tr><td>FP8 / INT8</td><td>8</td><td>70 GB</td></tr>
+            <tr><td>FP6</td><td>6</td><td>52.5 GB</td></tr>
+            <tr><td>FP4</td><td>4</td><td>35 GB</td></tr>
+            <tr><td>INT3</td><td>3</td><td>26.3 GB</td></tr>
+            <tr><td>INT2</td><td>2</td><td>17.5 GB</td></tr>
+        </table>
+        <p>
+            4 位权重能把 70B 模型放进一张 48 GB 的卡。
+        </p>
+        <p>
+            <strong>解码更快。</strong>小批量时解码受显存带宽限制，GPU 在等 HBM 而不是在算。批大小 1、4.8 TB/s 带宽下，Llama-3-70B 的解码上限：BF16 约 34 tok/s，FP8 约 69 tok/s，INT4 约 137 tok/s。权重位数减半，读权重的时间减半。
+        </p>
+        <p>
+            <strong>算力更多。</strong>H200 稠密峰值：FP32 67 TFLOPS，BF16 989，FP8 1,979，不支持 FP4。B200：FP32 75，BF16 2,250，FP8 4,500，FP4 9,000。精度每降一档，峰值翻倍。
+        </p>
+    </section>
+
+    <section>
+        <h2>三、数值格式</h2>
+
+        <h3>1. 整数</h3>
+        <!-- Slide 10. -->
+        <p>
+            $b$ 位整数有 $2^b$ 个等间距的值，用补码表示有符号数。INT64 用于下标和偏移；INT32 是 INT8 矩阵乘的累加器；INT8 用于权重和激活（INT8 × INT8 乘法）；INT4 只用于权重。
+        </p>
+
+        <h3>2. 浮点数</h3>
+        <!-- Slides 11–12. -->
+        <p>
+            浮点数把位分成符号、指数（$E$ 位）和尾数（$M$ 位）：值 $= (-1)^S \times 2^{\text{指数} - \text{偏置}} \times 1.M$。指数决定范围，尾数决定精度，尾数前面隐含一个 1。课件的例子：FP8 E4M3，偏置 7，位串 <code>0 1001 010</code>，指数 $9 - 7 = 2$，尾数 $1.01_2 = 1.25$，值是 $+1.25 \times 2^2 = 5.0$。
+        </p>
+        <table>
+            <tr><th>格式</th><th>位数</th><th>S/E/M</th><th>最大绝对值</th><th>主要用途</th></tr>
+            <tr><td>FP32</td><td>32</td><td>1/8/23</td><td>约 $3.4 \times 10^{38}$</td><td>参考值，累加</td></tr>
+            <tr><td>FP16</td><td>16</td><td>1/5/10</td><td>65,504</td><td>精度细，范围窄</td></tr>
+            <tr><td>BF16</td><td>16</td><td>1/8/7</td><td>约 $3.4 \times 10^{38}$</td><td>默认的 16 位格式</td></tr>
+            <tr><td>FP8 E4M3</td><td>8</td><td>1/4/3</td><td>±448</td><td>权重，激活</td></tr>
+            <tr><td>FP8 E5M2</td><td>8</td><td>1/5/2</td><td>±57,344</td><td>梯度（要范围）</td></tr>
+            <tr><td>HiF8</td><td>8</td><td>1/渐变</td><td>±32,768</td><td>华为昇腾，训练和推理</td></tr>
+        </table>
+        <p>
+            BF16 和 FP32 的指数位一样多，范围相同。课件的结论是：深度学习更需要范围，而不是精度。
+        </p>
+
+        <h3>3. HiF8：每个值的范围和精度可变</h3>
+        <!-- Slides 13–14. -->
+        <p>
+            华为的 HiF8 在符号位之后放一个"点"（dot）字段，它是前缀码：从符号位后面往下读，直到匹配上一个码字，这个码字决定后面的指数有几位。指数小（值接近 1）时指数位少、尾数位多，精度高；指数大时反过来，范围大。指数用符号加绝对值表示，开头的 1 隐含不存。课件解码了一个字节：符号 0，点 <code>10</code>，指数 <code>100</code>，尾数 <code>10</code>，值是 $+1.5 \times 2^{-4} = 0.09375$。
+        </p>
+
+        <h3>4. 块缩放：把离群值关在自己的块里</h3>
+        <!-- Slides 15–17. -->
+        <p>
+            FP4（E2M1）只有 15 个值：0、±0.5、±1、±1.5、±2、±3、±4、±6。如果整个张量共用一个缩放因子，一个离群值就把刻度撑大，很多正常的小值被舍入成 0（课件例子里一行 8 个数有 5 个变成 0）；改成每块一个缩放因子，离群值只让自己那一块变粗，变成 0 的只剩 1 个。
+        </p>
+        <table>
+            <tr><th>格式</th><th>每值位数</th><th>元素格式</th><th>缩放</th></tr>
+            <tr><td>MXFP8</td><td>8.25</td><td>E4M3</td><td>每 32 个元素一个 8 位 E8M0 缩放（OCP MX 标准）</td></tr>
+            <tr><td>MXFP4</td><td>4.25</td><td>E2M1</td><td>每 32 个元素一个 E8M0 缩放：$4 + 8/32 = 4.25$</td></tr>
+            <tr><td>NVFP4</td><td>4.5</td><td>E2M1</td><td>每 16 个元素一个 E4M3 缩放（Blackwell）：$4 + 8/16 = 4.5$</td></tr>
+        </table>
+        <p>
+            三类格式的值间距不同：整数处处等距，整数运算便宜；浮点数的间距随数值增大，FP8 和 HiF8 拿尾数换指数；块缩放让每块数共享一个缩放，MXFP4 每 32 个、NVFP4 每 16 个，DeepSeek-V3 用 128 宽的块。
+        </p>
+
+        <h3>5. 记号</h3>
+        <!-- Slide 18. -->
+        <ul>
+            <li><strong>W4A16</strong>：4 位权重，16 位激活。</li>
+            <li><strong>W4A8KV4</strong>：再加上 8 位激活、4 位 KV 缓存。</li>
+            <li><strong>g128</strong>：每 128 个权重一组，共享一个缩放。</li>
+            <li><strong>bpw</strong>：每个权重的位数，包括缩放的开销。</li>
+        </ul>
+        <p>
+            权重训练后固定；激活每个 token 都是新的；KV 缓存每个 token 多一行。课件的小题：W4A16 g128、每组一个 FP16 缩放，bpw 是多少？$4 + 16/128 = 4.125$。
+        </p>
+    </section>
+
+    <section>
+        <h2>四、怎样衡量量化质量</h2>
+        <!-- Slides 20–21. -->
+        <p>
+            从局部到整体有四层指标：
+        </p>
+        <table>
+            <tr><th>指标</th><th>衡量什么</th><th>用来</th></tr>
+            <tr><td>权重误差 $\|W - Q(W)\|$</td><td>舍入和截断把权重挪了多远</td><td>快速检查，但不管哪些权重重要</td></tr>
+            <tr><td>层重建误差 $\|WX - Q(W)X\|_F^2$</td><td>同样的激活 $X$ 下，层输出差多少</td><td>诊断敏感的层；GPTQ 最小化的就是它</td></tr>
+            <tr><td>困惑度</td><td>给真实下一个 token 的概率</td><td>快速发现变化；要报告</td></tr>
+            <tr><td>KL 散度 $D_{KL}(p_{\text{ref}} \| p_{\text{quant}})$</td><td>整个下一 token 分布的变化</td><td>发现和原模型的偏离；0 表示完全一致</td></tr>
+            <tr><td>任务成功率</td><td>同样的评测框架和预算下解决了多少真实任务</td><td>决定能不能部署</td></tr>
+        </table>
+        <p>
+            用困惑度发现问题，用任务结果做决定。
+        </p>
+    </section>
+
+    <section>
+        <h2>五、量化什么</h2>
+        <!-- Slides 23–24. -->
+        <p>
+            一层 Transformer 一次解码中有三类东西可以量化（softmax、归一化和累加器一般留在 BF16/FP32）：
+        </p>
+        <table>
+            <tr><th></th><th>权重</th><th>激活</th><th>KV 缓存</th></tr>
+            <tr><td>特点</td><td>训练后固定，离线量化一次</td><td>每个 token 新产生，运行时量化</td><td>随上下文增长，每步解码都要读</td></tr>
+            <tr><td>为什么量化</td><td>缩小模型</td><td>低位 GEMM 需要两个输入都是低位</td><td>放下更多 token</td></tr>
+            <tr><td>缓解的瓶颈</td><td>受带宽限制的解码</td><td>受算力限制的预填充</td><td>长上下文显存</td></tr>
+            <tr><td>代表论文</td><td>GPTQ、AWQ、QuIP#</td><td>SmoothQuant、LLM.int8()、QServe</td><td>KIVI、KVQuant</td></tr>
+        </table>
+        <p>
+            还有第四类：训练状态（优化器状态、梯度），缓解训练显存，代表是 QLoRA、DeepSeek-V3、Nemotron 3 Super。
+        </p>
+    </section>
+
+    <section>
+        <h2>六、训练后量化：只量化权重</h2>
+
+        <h3>1. 三类方法</h3>
+        <!-- Slide 25. -->
+        <table>
+            <tr><th></th><th>无数据</th><th>基于校准</th><th>基于学习</th></tr>
+            <tr><td>目标</td><td>$\min \|W - Q(W)\|$</td><td>$\min \|WX - Q(W)X\|$</td><td>用梯度最小化整块输出误差</td></tr>
+            <tr><td>GPU 时间</td><td>几秒到几分钟</td><td>几分钟</td><td>几小时</td></tr>
+            <tr><td>方法</td><td>RTN、NF4、HQQ、HIGGS</td><td>GPTQ、AWQ</td><td>OmniQuant、SpinQuant</td></tr>
+        </table>
+
+        <h3>2. 舍入到最近值（RTN）怕离群值</h3>
+        <!-- Slide 27. -->
+        <p>
+            最简单的做法是均匀网格。对称（absmax）量化：步长 $\Delta = \max|w| / (2^{b-1} - 1)$，存 $q = \text{round}(w/\Delta)$，重建 $\hat{w} = q\Delta$。非对称（min-max）量化多一个零点 $z$：$\Delta = (\max w - \min w)/(2^b - 1)$，$\hat{w} = (q - z)\Delta$。
+        </p>
+        <p>
+            课件的例子：一组 4 位权重，最大绝对值 0.4 时网格很细；同一组里加一个 2.4 的权重，步长放大 6 倍，其余权重大多挤到同一两个格子里。办法：更小的组、截断，或者更好的网格。
+        </p>
+
+        <h3>3. NF4：把量化级放在权重聚集的地方</h3>
+        <!-- Slides 28–29. -->
+        <p>
+            权重大致呈钟形分布。同样 16 个码：均匀 INT4 等距；FP4 在 0 附近密、两端稀；QLoRA 提出的 NF4（4-bit NormalFloat）让每个区间包含相同的概率质量（按正态分布的分位数放置）。
+        </p>
+        <p>
+            存储方式：每 64 个权重一块，缩放 $\mathcal{s} = \max|w|$。课件例子里块的最大值是 0.60：$w = 0.31$ 归一化为 0.517，最近的 NF4 级是 0.5626，存下标 13；$w = 0.60$ 归一化为 1.0，存下标 15。两个 4 位下标打包成一个字节。每块的 FP32 缩放本身再量化成 8 位（双重量化），进一步省空间。
+        </p>
+
+        <h3>4. HQQ 和 HIGGS（进阶）</h3>
+        <!-- Slides 30–32. -->
+        <p>
+            <strong>HQQ</strong>（Half-Quadratic Quantization）：非对称量化器里，缩放由组内最小、最大值定死，只拟合零点，求解很快。L2 重建误差被离群值主导，HQQ 改为最小化 $\ell_p$ 范数（$0 &lt; p &lt; 1$），它鼓励误差稀疏、对离群值稳健；这个目标非凸、不可微，用半二次分裂（HQS）交替求解，不需要梯度下降。HQQ+ 在 1 到 2 位时再加可训练的 LoRA 适配器，找回极低位宽丢掉的精度。
+        </p>
+        <p>
+            <strong>HIGGS</strong>：权重分布是重尾的，离群值逼着整组用粗网格。先对每组权重乘一个随机符号加 Hadamard 矩阵 $R$，把分布搅成接近正态，再套用对 $N(0,1)$ 最优的码本（1 到 4 维向量量化）。推理时 $Y = Wx = (WR)(R^\top x)$，存 $Q(WR)$，运行时对 $x$ 做快速 Hadamard 变换。QuIP# 也用同样的思路。
+        </p>
+        <p>
+            旋转为什么能抹平离群值：设向量 $x = M e_k$ 只有一个大小为 $M$ 的尖峰。Hadamard 矩阵每个元素是 $\pm 1/\sqrt{n}$，乘完以后每个输出都是所有输入带正负号相加再除以 $\sqrt{n}$，尖峰变成每个元素 $\pm M/\sqrt{n}$（课件 $n = 4$，每个元素 $\pm M/2$）。$R$ 是正交矩阵，范数不变，层输出也不变，所以可以改为量化旋转后的 $WR$ 和 $R^\top X$。这叫"非相干"（incoherence）。
+        </p>
+
+        <h3>5. 从权重空间到输出空间</h3>
+        <!-- Slides 33–34. -->
+        <p>
+            无数据方法比的是权重和权重，每个权重的误差同等重要。但真正关心的是层输出。课件的例子：两个权重都被舍入了 0.1。若输入 $x_1 = 10$、$x_2 = 1$，前者对输出造成的平方误差是 $(0.1 \times 10)^2 = 1$，后者是 $(0.1 \times 1)^2 = 0.01$，差 100 倍。
+        </p>
+        <p>
+            看一行输出 $y = w^\top X$（$X$ 是 $N$ 个样本输入，行之间互不混合）。舍入把这一行挪了 $\delta w$，输出误差的平方是
+        </p>
+        <p>$$E = \|\delta w^\top X\|^2 = \delta w^\top X X^\top \delta w = \tfrac{1}{2}\,\delta w^\top H\,\delta w,\quad H = 2XX^\top$$</p>
+        <p>
+            $H$ 按输入被 $X$ 驱动的强度给每个权重的误差加权。权重空间误差是 $H = I$ 的特例，等于忽略数据。
+        </p>
+
+        <h3>6. GPTQ：边量化边抵消误差</h3>
+        <!-- Slides 35–36. -->
+        <p>
+            GPTQ 对每一行从左到右一次量化一个权重，把它的舍入误差推给还没量化的权重。$H$ 的对角元表示输入 $i$ 对输出的影响有多大，非对角元表示输入 $i$ 和 $j$ 一起变化的程度：输入 $j$ 和 $i$ 相关时，可以通过改 $w_j$ 抵消 $w_i$ 的误差。对所有剩余权重按同样的规则联合求解。
+        </p>
+        <p>
+            课件的例子：两个几乎一起变化的输入（$x_1 \approx x_2$），网格是 {0, 0.5, 1}，原权重 $w = (0.7, 0.2)$，输出约为 $0.9x$。RTN 得到 $(0.5, 0)$，输出 $0.5x$，误差 −0.4；GPTQ 先把 $w_1$ 舍成 0.5，误差 −0.2 推给 $w_2$，$w_2$ 变成 0.4 再舍成 0.5，得到 $(0.5, 0.5)$，输出 $1.0x$，误差只有 +0.1。如果输入不相关，$H$ 是对角阵，GPTQ 就退化成 RTN。
+        </p>
+
+        <h3>7. AWQ：显著权重跟着大激活走</h3>
+        <!-- Slides 37–39. -->
+        <p>
+            AWQ 的三点观察：
+        </p>
+        <ol>
+            <li>只有少数权重重要：保护最显著的 0.1% 到 1% 权重就能避免大部分损伤。</li>
+            <li>按激活找：$y = Wx$ 的误差是 $\delta w \cdot x$，即使 $w$ 很小，只要它对应的输入通道 $x_i$ 有大离群值就会被放大，所以按 $|x|$ 给通道排序。</li>
+            <li>用缩放保护，而不是混合精度。</li>
+        </ol>
+        <p>
+            OPT-6.7B 在 Wikitext 上的困惑度（INT3，组大小 128，留 1% 的输入通道不量化）：FP16 是 10.9，INT3 RTN 是 23.5；随机留 1% 是 24.2，按权重大小留 1% 是 22.4，按激活大小留 1% 是 11.4。
+        </p>
+        <p>
+            AWQ 不真的留 FP16，而是把显著通道的权重列乘以 $s &gt; 1$，对应的激活行除以 $s$：$Y = (W \cdot \text{diag}(s))(\text{diag}(s)^{-1} X)$，输出不变。$ws$ 仍然在半个步长内舍入，但这个误差乘上的是 $x/s$ 而不是 $x$，显著通道几乎不动。全部仍是统一的 INT4，$1/s$ 合并进前一个算子，不需要混合精度内核。
+        </p>
+        <p>
+            $s$ 怎么选（课件标为选读）：在一小批校准数据上测每个输入通道的平均 $|x|$，记为 $s_X$（例如三个通道 (8, 1, 0.5)）；试 $s = s_X^\alpha$，$\alpha$ 从 0 到 1 网格搜索（$\alpha = 0$ 就是 RTN），每个候选都量化并跑校准数据，测 $\|Q(WS)S^{-1}X - WX\|^2$，误差最小的胜出。一维搜索，不用梯度和 Hessian，所以快，也不会过拟合校准集。
+        </p>
+    </section>
+
+    <section>
+        <h2>七、同时量化权重和激活</h2>
+
+        <h3>1. W4A16 和 W8A8 的区别</h3>
+        <!-- Slide 40. -->
+        <p>
+            只量化权重（W4A16）：INT4 权重先反量化成 BF16，再做 BF16 × BF16 矩阵乘。省了显存和带宽，但矩阵乘还是 BF16 速度，适合受带宽限制的小批量解码。权重加激活（W8A8）：把激活也量化成 INT8，用 INT8 张量核做乘法、INT32 累加，最后乘 $s_w s_x$ 还原；吞吐是 BF16 的 2 倍，适合受算力限制的预填充和大批量。
+        </p>
+
+        <h3>2. 直接 8 位量化行不通：激活离群值</h3>
+        <!-- Slides 41–42. -->
+        <p>
+            课件的例子：4 个 token 的激活，大多数值在 0.1 到 1.3 之间，第 3 维却是 40、35 这种值。按整个张量取缩放（最大值 40），正常值只分到很少几个码，大都被量化成 0 到 4；按正常值取缩放（1.2），离群值又溢出了。
+        </p>
+        <p>
+            LLM.int8() 论文发现，模型超过 6.7B 参数后，每一层都出现这种离群值，最大能到其他值的 20 倍；而且集中在少数几个维度上，全模型约 6 个隐藏维度，出现在约 75% 的 token 里。所以把它们拆出来：离群维度集合 $O = \{j : \max_t |X_{jt}| &gt; \text{阈值}\}$，$W_{:,O} X_{O,:}$ 走 FP16，其余 99.9% 以上的值走 INT8，两部分相加。代价是 $O$ 随输入变化，拆分要在推理时做；LLM.int8() 省显存，但不加速矩阵乘。
+        </p>
+
+        <h3>3. SmoothQuant：把难度挪进权重</h3>
+        <!-- Slides 43–44. -->
+        <p>
+            激活难量化、权重好量化，那就把激活的一部分尺度逐通道挪到权重上：$WX = (W \times s)(X \div s)$。课件的例子：激活里 40 的尖峰缩小到 2.0，大约是其他值的 6 倍，而不是 35 倍；权重那一列相应放大，也只出现一个 6 倍左右的凸起，仍然好量化。两边都变成"中等难度"，都能用 INT8。$\div s$ 合并进前面的 LayerNorm，$\times s$ 离线乘进 $W$，运行时没有额外开销。
+        </p>
+
+        <h3>4. 旋转：把离群值摊到所有通道</h3>
+        <!-- Slides 45–46. -->
+        <p>
+            QuaRot 和 SpinQuant 用 Hadamard 或其他正交矩阵旋转。课件的例子：一个 token 的激活里有一个 8 倍于其他值的尖峰，旋转后最大值只比其他值大 1.6 倍。输出不变：$WX = (WR)(R^\top X)$。$WR$ 离线算一次；$R^\top X$ 在运行时算，但 Hadamard 变换只需加减法。
+        </p>
+        <p>
+            （进阶）Hadamard 矩阵可以递归构造，每一步尺寸翻倍、只翻符号。一般的旋转每个输出要混合所有输入，$n^2$ 次乘加；快速 Walsh-Hadamard 变换两两加减，只要 $n \log_2 n$ 次加法，所以在线旋转给每层增加的开销很小。
+        </p>
+
+        <h3>5. 量化方法的光谱</h3>
+        <!-- Slide 47. -->
+        <table>
+            <tr><th></th><th>无数据 / 校准 / 优化 PTQ</th><th>量化感知训练与微调</th><th>低精度预训练</th></tr>
+            <tr><td>主要目标</td><td>快速压缩训练好的模型</td><td>在 4 位及以下找回精度</td><td>更快更省的预训练，更少显存</td></tr>
+            <tr><td>量化什么</td><td>训练后的权重，可选激活</td><td>舍入到 4 位，再用 BF16 计算（伪量化）</td><td>真实的低位 GEMM，包括梯度</td></tr>
+            <tr><td>训练速度</td><td>不训练，只跑一次短校准</td><td>和 BF16 一样或更慢</td><td>在支持的 GPU 上比 BF16 快</td></tr>
+        </table>
+    </section>
+
+    <section>
+        <h2>八、KV 缓存量化</h2>
+
+        <h3>1. 长上下文时 KV 缓存占大头</h3>
+        <!-- Slide 49. -->
+        <p>
+            KV 字节数 = 2（K 和 V）× 层数 × KV 头数 × 头维度 × token 数 × 每值字节数。Llama-3-70B 每 token $2 \times 80 \times 8 \times 128 \times 2 = 320$ KiB（BF16），一条 128K 的序列要 40 GiB；FP8 是 20 GiB，INT4 是 10 GiB，INT2 是 5 GiB。8 条 32K 的序列就要 80 GiB KV 缓存，超过 FP8 权重的 65 GiB。
+        </p>
+
+        <h3>2. FP8 和旋转</h3>
+        <!-- Slide 50. -->
+        <p>
+            FP8（E4M3）把 BF16 减半，只需一个缩放：BF16 有 8 位指数，E4M3 只有 4 位，最大 ±448，所以要先除以缩放再转换，读的时候再乘回来；缩放 = 最大绝对值 / 448，每个张量或每个头一个。旋转则先把离群值摊开再量化：$QK^\top = (QR)(KR)^\top$，因为 $RR^\top = I$，把 $Q$ 也旋转，注意力分数不变。
+        </p>
+
+        <h3>3. K 和 V 要分开处理：KIVI</h3>
+        <!-- Slide 51. -->
+        <p>
+            低于 8 位时，简单的逐 token 量化会把 KV 缓存弄坏。K 有固定的离群通道，在各个 token 上都存在，所以 K 要<strong>逐通道</strong>量化，每个通道一个缩放，把离群通道隔开。V 没有固定的离群通道，<strong>逐 token</strong> 量化，每个新 token 生成时给它一个自己的缩放。
+        </p>
+
+        <h3>4. 流式生成的 K 怎么办</h3>
+        <!-- Slide 52. -->
+        <p>
+            逐通道的范围在解码时随着新 token 不断变化。KIVI 把最近 $R$ 个 token 的 K 留在 FP16 缓冲区里，缓冲区满了再把这一批作为一组逐通道量化成 2 位。KVQuant 注意到 RoPE 会把通道两两混合，把离群值抹开，所以在 RoPE 之前量化 K，读的时候反量化后再施加 RoPE。
+        </p>
+    </section>
+
+    <section>
+        <h2>九、实际部署：GGUF 和 llama.cpp</h2>
+
+        <h3>1. GGUF 把模型装进一个文件</h3>
+        <!-- Slide 54. -->
+        <p>
+            GGUF 是使用最广的量化模型格式之一，权重、分词器和配置放在同一个二进制文件里。文件布局：头部（魔数、版本、计数），元数据（有类型的键值对），张量信息（名称、形状、量化类型、偏移），张量数据（对齐的量化权重）。键值对头部可以加字段而不破坏旧的读取器；张量数据对齐，可以直接 mmap 进内存，启动几乎是瞬间的；llama.cpp、Ollama、LM Studio 都能在 CPU、GPU 或两者混合上跑同一个文件。
+        </p>
+
+        <h3>2. 四个量化家族</h3>
+        <!-- Slides 55–57. -->
+        <table>
+            <tr><th>家族</th><th>例子</th><th>做法</th></tr>
+            <tr><td>老格式</td><td>Q4_0、Q8_0</td><td>每 32 个权重共享一个 FP16 缩放</td></tr>
+            <tr><td>K-quants</td><td>Q4_K_M、Q6_K</td><td>256 个权重一个超级块，子块的缩放本身也被量化</td></tr>
+            <tr><td>I-quants</td><td>IQ2_XXS、IQ4_NL</td><td>非均匀网格和码本，配合 imatrix 调整</td></tr>
+            <tr><td>专用</td><td>TQ1_0、MXFP4</td><td>三值或 FP4 网格，用于 BitNet 和 MoE 模型</td></tr>
+        </table>
+        <p>
+            后缀 _S、_M、_L 决定有多少敏感张量多给几位：注意力输出、FFN 下投影、嵌入、输出头。
+        </p>
+        <p>
+            <strong>K-quants</strong>：每个 256 权重的超级块保留一对 FP16 的 $d$ 和 $d_{\min}$；每个子块存一对低位的缩放 $s$ 和最小值 $m$（Q4_K 里是 6 位）。重建一个权重：$\hat{w} = d \cdot s \cdot q - d_{\min} \cdot m$，$q$ 是存的低位整数。对称类型去掉最小值项。
+        </p>
+        <p>
+            <strong>I-quants</strong>：低于 4 位时，等距的量化级把精度浪费在很少有权重的地方。IQ4_NL、IQ4_XS 是非线性 4 位：一张 16 值的表在 0 附近放更多级，块结构和 Q4_0 一样（32 个权重、一个 FP16 缩放），IQ4_XS 再加 6 位缩放的超级块。IQ2_*、IQ3_* 用向量码本：8 个权重（IQ3 是 4 个）一起量化，一张固定的表列出常见的权重模式，只存最接近模式的下标，符号另外存。
+        </p>
+
+        <h3>3. 重要性矩阵 imatrix</h3>
+        <!-- Slide 58. -->
+        <p>
+            imatrix 是一次校准：把一段校准文本（$T$ 个 token）喂给未量化的模型，对每个输入通道 $j$ 统计 $I_j = \sum_t x_{jt}^2$，量化时最小化加权误差 $\sum_j I_j (w_j - \hat{w}_j)^2$，也就是输入越强的通道，误差越贵。K-quants 和 I-quants 都能用。量化完 imatrix 就丢掉，.gguf 文件和推理过程不变，运行时零开销。它对 Q2_K、Q3_K 和 IQ1 到 IQ3 很关键，到 Q6_K 就几乎没有收益了。
+        </p>
+    </section>
+
+    <section>
+        <h2>十、趋势与需要注意的地方</h2>
+
+        <h3>1. 现状</h3>
+        <!-- Slide 59. -->
+        <ul>
+            <li>8 位量化几乎不损失精度。FP8 接近无损，是 KV 缓存的默认选择。</li>
+            <li>硬件已经原生支持块缩放浮点。MXFP 和 NVFP4 让每 16 或 32 个值有自己的缩放。</li>
+            <li>训练从 FP16 走到 FP8 再到 FP4，少数敏感层仍留在 BF16。</li>
+        </ul>
+
+        <h3>2. 模拟内核和隐藏的位会误导</h3>
+        <!-- Slide 60. -->
+        <p>
+            很多论文用"模拟"内核：先量化再反量化，然后做 FP16 矩阵乘。这只能衡量精度，显存和速度都没变；真实内核要存低位权重、用低位内核，才能测出延迟和显存。很多讲精度的论文从没测过延迟或显存。
+        </p>
+        <p>
+            位数也要算全：每 128 个权重一个 FP16 缩放，每权重多 $16/128 = 0.125$ 位；再加零点就是 0.25 位，4 位实际是 4.25 位。码本和离群值存储还要更多。论文的算法不一致，在 2 到 3 位时影响最大。
+        </p>
+
+        <h3>3. 位数减半，步时不会减半</h3>
+        <!-- Slide 61. -->
+        <p>
+            只有 GEMM 占步时的那部分 $p$ 变快 $k$ 倍（阿姆达尔定律）。课件的示意：GEMM 占步时 60%，BF16 是 1.0×，FP8 只到 1.4×（理想 2×），FP4 只到 1.6×（理想 4×）。原因：GPU 之间的集合通信常常还是 BF16，时间不变；注意力 softmax、归一化、激活函数留在 BF16，而且受带宽限制；算缩放和量化输入要额外的内核，分组越细越多。
+        </p>
+
+        <h3>4. 量化的核心思路</h3>
+        <!-- Slide 62. -->
+        <table>
+            <tr><th>类别</th><th>思路</th><th>方法</th></tr>
+            <tr><td rowspan="4">减小舍入误差</td><td>更聪明的舍入：学习或补偿舍入</td><td>GPTQ、AutoRound</td></tr>
+            <tr><td>更好的网格：量化级贴合分布</td><td>NF4、QuIP#</td></tr>
+            <tr><td>低秩修正：低秩分支抵消误差</td><td>LoRC、LQER</td></tr>
+            <tr><td>重新训练：量化后微调</td><td>QAT、PV-Tuning</td></tr>
+            <tr><td>把位花在刀刃上</td><td>离群值保留高精度</td><td>LLM.int8()、SpQR</td></tr>
+            <tr><td rowspan="3">驯服离群值</td><td>等价缩放：把离群值挪进权重</td><td>SmoothQuant、AWQ</td></tr>
+            <tr><td>旋转：把离群值摊到所有通道</td><td>QuaRot、SpinQuant</td></tr>
+            <tr><td>预防：训练时不让离群值形成</td><td>Smooth-SwiGLU</td></tr>
+        </table>
+        <p>
+            下一讲：为 Agent 服务的系统。训练侧的低精度可以参考本站 <a href="../Ultra-Scale-Playbook/10_融合kernel_FlashAttention与混合精度.html">Ultra-Scale Playbook 第十篇</a>（FP8 混合精度）。
+        </p>
+    </section>
+
+    <footer class="document-footer">
+        <p>Harvard CS2680: Modern AI Systems: Agents and System Optimizations &copy; Fall 2026</p>
+        <nav class="footer-nav">
+            <a href="14_投机解码.html">&larr; 上一讲</a>
+            <a href="index.html">返回主目录</a>
+            <a href="16_为Agent服务的系统.html">下一讲 &rarr;</a>
+        </nav>
+    </footer>
+</article>
+
+</body>
+</html>

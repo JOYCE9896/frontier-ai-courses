@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>第十四讲：高效 LLM 服务（四）：投机解码 | Harvard CS2680 课程笔记</title>
+    <link rel="stylesheet" href="tufte.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body, {delimiters: [{left: '$$', right: '$$', display: true}, {left: '$', right: '$', display: false}]});"></script>
+</head>
+<body>
+
+<nav class="top-nav">
+    <a href="13_批处理分页与并行.html">&larr; 上一讲</a>
+    <span>Harvard CS2680: Lecture 14</span>
+    <a href="15_模型量化.html">下一讲 &rarr;</a>
+</nav>
+
+<article>
+    <header>
+        <h1>第十四讲：高效 LLM 服务（四）：投机解码</h1>
+        <p class="subtitle">解码为什么慢，起草、验证、接受三步，拒绝采样为什么能让输出和大模型完全一致，加速比公式和三个杠杆，从小模型、自投机、Medusa、EAGLE 一到四代、DeepSeek MTP、DFlash 到后缀树检索的各种起草器，树验证与 Sequoia，有损投机解码，以及大批量、长上下文和 MoE 下怎样在运行时选 k</p>
+        <div class="author-meta">
+            主讲：Juncheng Yang<br>
+            资料来源：<a href="https://cs2680.seas.harvard.edu/slides/12_llm_serving_spec_decoding.pdf" target="_blank">课件</a>（2026 年 11 月 11 日；课程不录像，本文依据课件整理。课件编号是第 12 份，本站按上课顺序排在第十四篇）<br>
+            课件反复引用的两篇奠基论文：Leviathan 等 <a href="https://arxiv.org/abs/2211.17192" target="_blank">Fast Inference from Transformers via Speculative Decoding</a>，Chen 等 <a href="https://arxiv.org/abs/2302.01318" target="_blank">Accelerating Large Language Model Decoding with Speculative Sampling</a>
+        </div>
+    </header>
+
+    <section>
+        <h2>一、开头的通知</h2>
+        <!-- Slide 2. -->
+        <p>
+            上一讲（11 月 4 日）讲了批处理、分页和并行。这一讲讲投机解码（speculative decoding），课表上接下来是 KV 缓存，再后面是量化。作业 5（Mads-Stack，优化整个栈）今天发布，11 月 24 日晚 11:59 截止；11 月 18 日展示各自作业 4 的推理引擎；11 月 25 日感恩节放假。
+        </p>
+        <p>
+            本讲分四块：基础原理，起草器（drafter），验证，以及在服务系统里怎样用好它。
+        </p>
+    </section>
+
+    <section>
+        <h2>二、基础：为什么解码慢，投机解码怎样又快又准</h2>
+
+        <h3>1. 解码受显存带宽限制</h3>
+        <!-- Slide 5. -->
+        <p>
+            以 Llama-3-8B（FP16，权重 16 GB）跑在一张 H200（显存带宽 4.8 TB/s）上为例。每生成一个 token，都要把 16 GB 权重从显存读一遍，至少要 $16 \div 4800 \approx 3.3$ 毫秒。对单个序列，每读一个字节的权重只做约 1 次浮点运算，而 H200 要每字节做约 206 次运算才能让计算单元忙起来（这个数是算力 989 TFLOPS 除以带宽 4.8 TB/s）。所以解码时计算核心大部分时间在等数据。
+        </p>
+        <p>
+            而且 token 只能一个一个出：生成 "The" 读一遍 16 GB，生成 "cat" 再读一遍，"sat" 再读一遍。课件留的问题是：权重流进来的时候，闲着的算力能拿来干什么？
+        </p>
+
+        <h3>2. 便宜地起草，并行地验证</h3>
+        <!-- Slide 6. -->
+        <p>
+            投机解码每一轮做三件事：
+        </p>
+        <ol>
+            <li><strong>起草</strong>：一个小模型（起草器）自回归地猜 $k$ 个 token。</li>
+            <li><strong>验证</strong>：大模型（目标模型）一次前向同时检查这 $k$ 个猜测。</li>
+            <li><strong>接受</strong>：保留猜对的部分，再由大模型补一个 token。</li>
+        </ol>
+        <p>
+            所以每一轮能产出 1 到 $k+1$ 个 token。课件的图里 $k=3$，普通解码四次前向出 4 个 token；同样时间里投机解码的三轮分别出了 4 个（三个全对，加一个奖励 token）、1 个（第一个就错了）、3 个，共 8 个。
+        </p>
+        <p>
+            问题是起草器比大模型弱，怎样保证输出和大模型自己生成的一样？答案是拒绝采样。
+        </p>
+
+        <h3>3. 拒绝采样</h3>
+        <!-- Slides 7–8. -->
+        <p>
+            拒绝采样是一个老方法（von Neumann 1951 年的 "Various Techniques Used in Connection with Random Digits"）。想从分布 $p$ 采样，但只会从另一个分布 $q$ 采样；找一个常数 $M$ 使得处处 $p(x) \le M q(x)$。从 $q$ 抽一个 $X$，以概率 $p(X) / (M q(X))$ 保留，否则重抽。
+        </p>
+        <p>
+            为什么对：$x$ 被提出的概率是 $q(x)$，被保留的概率是 $p(x)/(Mq(x))$，两者相乘是 $p(x)/M$，和 $p(x)$ 成正比，所以留下的样本服从 $p$。平均 $M$ 次抽样留下 1 个，$q$ 越接近 $p$，浪费越少。
+        </p>
+        <p>
+            课件的例子：想从 $p(x) = 3x^2$（$[0,1]$ 上）采样。抽两个均匀随机数 $X$、$U$，若 $U \le X^2$ 就保留 $X$。$x = 0.2$ 时保留概率 4%，$x = 0.8$ 时 64%。保留下来的 $X$ 密度正比于 $x^2$，$x^2$ 在 $[0,1]$ 上的积分是 $1/3$，归一化后正好是 $3x^2$；平均 3 次留 1 次。
+        </p>
+        <p>
+            投机解码对标准拒绝采样做了两处改动：去掉 $M$，以 $\min(1, p/q)$ 的概率接受起草的 token；被拒绝时不重抽，而是从一个修正后的分布里采样，所以每一轮一定能产出 token。
+        </p>
+
+        <h3>4. 一轮的完整规则</h3>
+        <!-- Slides 9–11. -->
+        <ol>
+            <li><strong>起草</strong>：起草器 $q$ 逐个猜出 $\tilde{x}_1, \ldots, \tilde{x}_k$。</li>
+            <li><strong>验证</strong>：目标模型 $p$ 一次前向，给这 $k$ 个位置以及其后一个位置都算出分布。</li>
+            <li><strong>接受</strong>：从左到右，以概率 $\min\left(1, \frac{p(\tilde{x}_i)}{q(\tilde{x}_i)}\right)$ 接受 $\tilde{x}_i$。遇到第一个被拒绝的，从下面的剩余分布重新采样一个 token，本轮结束：
+                $$x \sim p'(x) = \frac{\max(0,\ p(x) - q(x))}{\sum_{x'} \max(0,\ p(x') - q(x'))}$$
+                即"目标模型想要、但起草器给得不够"的那部分概率，重新归一化。</li>
+            <li><strong>奖励</strong>：如果 $k$ 个都被接受，再从目标模型最后一个位置的分布里取一个 token，这个是免费的。</li>
+        </ol>
+        <p>
+            课件用一个三词词表把规则算了一遍：
+        </p>
+        <table>
+            <tr><th>token</th><th>目标 $p$</th><th>起草器 $q$</th><th>接受概率</th><th>原因</th></tr>
+            <tr><td>cat</td><td>0.6</td><td>0.3</td><td>1</td><td>$q &lt; p$，一定接受</td></tr>
+            <tr><td>dog</td><td>0.3</td><td>0.6</td><td>1/2</td><td>$q &gt; p$，一半接受</td></tr>
+            <tr><td>rat</td><td>0.1</td><td>0.1</td><td>1</td><td>$q = p$，一定接受</td></tr>
+        </table>
+        <p>
+            只有被起草器"猜多了"的 token（dog）会被拒绝，而且只拒绝多出来的那部分。剩余分布：$\max(0, p-q)$ 只有 cat 是正的（0.3），归一化后全部落在 cat 上。被拒绝的总概率是 $1 - \alpha$，其中 $\alpha = \sum_x \min(p(x), q(x)) = 0.3 + 0.3 + 0.1 = 0.7$，所以拒绝的概率是 0.3，正好等于剩余部分的总量。
+        </p>
+
+        <h3>5. 为什么输出和目标模型完全一致</h3>
+        <!-- Slides 12–13. -->
+        <p>
+            一个 token $x$ 有两条路径能被输出：被起草并被接受，或者别的 token 被拒绝后重采样出 $x$。
+        </p>
+        <p>$$\Pr(\text{输出 } x) = \underbrace{\min(p(x), q(x))}_{\text{起草并接受}} + \underbrace{\max(0,\ p(x) - q(x))}_{\text{拒绝后重采样}} = p(x)$$</p>
+        <p>
+            分两种情况看：$q(x) &lt; p(x)$ 时起草器太保守，$q(x)$ 全部被接受，重采样补上 $p - q$；$q(x) &gt; p(x)$ 时起草器太激进，只接受 $p(x)$，多出的 $q - p$ 被拒绝。例子里 cat 是 $0.3 + 0.3 = 0.6$，dog 是 $0.3 + 0 = 0.3$，rat 是 $0.1 + 0 = 0.1$，三个都等于 $p$。所以投机解码是<strong>精确</strong>的，不改变输出分布。
+        </p>
+
+        <h3>6. 验证的代价很低</h3>
+        <!-- Slide 14 (page 15). -->
+        <p>
+            一次前向处理 $n$ 个 token 的时间大约是
+        </p>
+        <p>$$T(n) \approx \max\left(\frac{W}{B},\ \frac{n W}{F}\right)$$</p>
+        <p>
+            $W$ 是权重字节数（16 GB），$B$ 是带宽（4.8 TB/s），$F$ 是算力（989 TFLOPS）。每个参数每个 token 是 2 字节、2 次浮点运算，所以 $n$ 个 token 要 $nW$ 次运算。拐点在 $n = F/B \approx 206$：在此之前，一次前向不管处理多少个 token 都是约 3.3 毫秒；处理 1,024 个 token 要约 16.6 毫秒。
+        </p>
+        <p>
+            要注意批大小和 $k$ 分享同一份预算：$n = \text{批大小} \times (k+1) \le 206$ 才是免费的。批大小 32 时 $k \le 5$，64 时 $k \le 2$，128 时已经一个都放不下了。
+        </p>
+
+        <h3>7. 加速比由接受率决定</h3>
+        <!-- Slides 15–16 (pages 16–17). -->
+        <p>
+            设 $\alpha$ 是一个起草 token 被接受的概率，$k$ 是每轮起草长度，$c$ 是起草器一步与目标模型一步的耗时比。每次目标模型前向平均产出的 token 数是
+        </p>
+        <p>$$E = 1 + \alpha + \alpha^2 + \cdots + \alpha^k = \frac{1 - \alpha^{k+1}}{1 - \alpha}$$</p>
+        <p>
+            相对普通解码的加速比是
+        </p>
+        <p>$$S = \frac{E}{ck + 1}$$</p>
+        <p>
+            课件的例子：$\alpha = 0.8$，$k = 4$，$c = 0.05$。$E = (1 - 0.8^5) / 0.2 = 3.36$，$S = 3.36 / 1.2 = 2.8$ 倍。
+        </p>
+        <p>
+            起草越长，收益递减。$k \to \infty$ 时 $\alpha^{k+1} \to 0$，$E \to 1/(1-\alpha)$：$\alpha = 0.8$ 时最多 5 个，$\alpha = 0.9$ 时最多 10 个。但每一步起草都要花 $c$，所以 $S$ 先升到一个峰值再往下掉。$c = 0.05$ 时，$\alpha = 0.9$ 的峰值约 4.7 倍。
+        </p>
+
+        <h3>8. $\alpha$ 衡量两个分布重叠多少</h3>
+        <!-- Slide 17 (page 18). -->
+        <p>
+            $\alpha = \sum_x \min(p(x), q(x))$，即两个模型共有的那部分概率。贪心解码（温度 0）时每个模型把全部概率放在一个 token 上，$\alpha$ 就是起草器的首选和目标模型的首选一致的频率。
+        </p>
+
+        <h3>9. 两组实验数据</h3>
+        <!-- Slides 18–19 (pages 19–20). -->
+        <p>
+            Leviathan 等用 T5-XXL（11B）做英译德，换不同大小的起草器（贪心解码）：
+        </p>
+        <table>
+            <tr><th>起草器</th><th>参数</th><th>$\alpha$（$T=0$）</th><th>加速（$T=0$）</th><th>$\alpha$（$T=1$）</th><th>加速（$T=1$）</th></tr>
+            <tr><td>T5-small</td><td>77M</td><td>0.75</td><td>3.4×</td><td>0.62</td><td>2.6×</td></tr>
+            <tr><td>T5-base</td><td>250M</td><td>0.80</td><td>2.8×</td><td>0.68</td><td>2.4×</td></tr>
+            <tr><td>T5-large</td><td>800M</td><td>0.82</td><td>1.7×</td><td>0.71</td><td>1.4×</td></tr>
+        </table>
+        <p>
+            起草器大了 10 倍，$\alpha$ 只从 0.75 涨到 0.82，起草成本 $ck$ 却把收益吃掉了：便宜、$\alpha$ 尚可的起草器胜过准但慢的。温度升高时加速变小：$T = 0$ 只检查一个 token 是否是 $p$ 的最大值；$T = 1$ 要整个分布形状都对上，任何不匹配都降低接受率。最优 $k$ 也从 7 降到 5。
+        </p>
+
+        <h3>10. 三个杠杆</h3>
+        <!-- Slide 20 (page 21). -->
+        <p>
+            $S = E / (ck + 1)$ 里的三项分别对应一类改进：
+        </p>
+        <ul>
+            <li><strong>提高 $E$</strong>：让起草器更贴近 $p$ 以提高 $\alpha$；用 token 树每个位置试多个猜测；放宽检查，接受"差不多对"的 token。</li>
+            <li><strong>压低 $ck$</strong>：复用目标模型的隐藏状态；直接复制已经出现过的文本；一次前向起草全部 $k$ 个。</li>
+            <li><strong>让分母里的 1 保持为 1</strong>：验证 $k+1$ 个 token 只花一步解码的时间，前提是算力闲着。大批量和 MoE 模型会打破这个前提。</li>
+        </ul>
+        <p>后面三部分分别展开这三个杠杆。</p>
+    </section>
+
+    <section>
+        <h2>三、起草器</h2>
+        <!-- Slide 22 (page 23). -->
+        <p>
+            课件把起草器分成三大来源、七个家族：
+        </p>
+        <table>
+            <tr><th>草稿来自</th><th>家族</th><th>例子</th></tr>
+            <tr><td>一个单独的模型</td><td>独立小模型</td><td>T5-small，Llama 3.2 1B</td></tr>
+            <tr><td rowspan="5">目标模型自己的层或隐藏状态</td><td>自投机</td><td>LayerSkip，SWIFT</td></tr>
+            <tr><td>预测头</td><td>Medusa</td></tr>
+            <tr><td>特征级起草器</td><td>EAGLE 一到三代</td></tr>
+            <tr><td>原生多 token 预测</td><td>DeepSeek-V3 MTP</td></tr>
+            <tr><td>并行和块起草器</td><td>DFlash，DSpark</td></tr>
+            <tr><td>已经见过的文本</td><td>复制和检索</td><td>n-gram 查找，SuffixDecoding</td></tr>
+        </table>
+        <p>多数起草器都在复用目标模型。</p>
+
+        <h3>1. 独立小模型：DistillSpec</h3>
+        <!-- Slide 23 (page 24). -->
+        <p>
+            现成的小模型是为质量训练的，不是为和某个目标模型一致训练的，所以 $\alpha$ 低。既然 $\alpha$ 衡量两者共享的概率，那就把起草器蒸馏成贴近目标模型。DistillSpec 的做法：在起草器自己采样出的前缀上（on-policy）向目标模型蒸馏，并按任务和解码策略选择散度函数。
+        </p>
+
+        <h3>2. 自投机：LayerSkip 和 SWIFT</h3>
+        <!-- Slides 24–25 (pages 26–27). -->
+        <p>
+            单独的起草器意味着多一份权重和 KV 缓存，分词器要一致，目标模型一换就要重训起草器。能不能让目标模型给自己起草？很多 token 不需要所有层，但普通训练的模型中间层接不上 LM head，提前退出得到的草稿很差。
+        </p>
+        <p>
+            LayerSkip 训练时加层丢弃（越深丢得越多）和提前退出损失，让浅层也能直接预测；推理时用第 1 到 $\ell$ 层起草，用第 $\ell+1$ 到 $L$ 层验证，并复用起草时第 1 到 $\ell$ 层的 KV。只有一个模型、一份缓存。一轮的代价约为 $k \cdot \ell/L + (1 - \ell/L)$ 次完整前向，对比单独起草器的 $kc + 1$。SWIFT 不需要训练，改为跳过中间的若干层，跳哪些层用贝叶斯优化选。
+        </p>
+
+        <h3>3. 预测头：Medusa</h3>
+        <!-- Slides 26–27 (pages 28–29). -->
+        <p>
+            最后一层隐藏状态已经带有关于后面几个 token 的信息，在上面加几个小的预测头很便宜，冻结主干也能训。Medusa 加 $K$ 个头，第 $k$ 个头预测第 $t+k+1$ 个 token，把各头的若干候选组合成一棵树，用树注意力一次验证。
+        </p>
+        <p>
+            问题是"盲猜"：所有头读同一个隐藏状态 $h$，第 3 个头看不到第 1、2 个头选了什么，越往后准确率越低。用树能挽回一些：每个头取前几名，按校准数据上最常被接受的路径剪枝。有两种训练方式：冻结主干（Medusa-1）或联合微调（Medusa-2）。
+        </p>
+
+        <h3>4. 特征级起草：EAGLE 系列</h3>
+        <!-- Slides 28–36 (pages 30–38). -->
+        <p>
+            EAGLE 的出发点：小模型预测下一个 token 预测得不好，Medusa 的头之间又看不到彼此。倒数第二层的特征比 token 更有规律，更容易外推；但采样之后下一个特征是不确定的，除非起草器知道刚才实际选了哪个 token。所以 EAGLE 预测目标模型的下一个特征，而不是下一个 token，并把采样出的 token 也喂给起草器。四代各补一个缺口：
+        </p>
+        <table>
+            <tr><th>版本</th><th>缺口</th><th>改法</th></tr>
+            <tr><td>EAGLE-1（ICML 2024）</td><td>小起草器猜 token 猜不准</td><td>起草特征，把采样的 token 喂回去</td></tr>
+            <tr><td>EAGLE-2（EMNLP 2024）</td><td>所有上下文用同一棵固定的树</td><td>按起草器的置信度动态长树</td></tr>
+            <tr><td>EAGLE-3（NeurIPS 2025）</td><td>训练时从没见过自己的猜测</td><td>用自己的输出训练；融合三层特征</td></tr>
+            <tr><td>EAGLE-4（2026 预印本）</td><td>所有负载用同一个树大小</td><td>按实测代价决定每棵树的大小</td></tr>
+        </table>
+        <p>
+            <strong>EAGLE-1</strong>：起草器只有一个解码层。每个输入是一对"隐藏状态 + 从它产生的 token"，起草器预测下一个隐藏状态，用目标模型冻结的 LM head 变成 token。第一步之后，起草器喂回自己预测的隐藏状态。
+        </p>
+        <p>
+            <strong>EAGLE-2</strong>：一个节点的价值是它路径上各步起草置信度的乘积。课件的例子：从 "I" 出发，"am" 0.70，"will" 0.20；"am going" 0.42，"am not" 0.14……每一层扩展价值最高的 $k$ 个节点，最后重排，只验证价值最高的 $m$ 个（例子里 $k=2$、$m=6$，论文用 $k=10$、$m=48$ 到 60）。"not"（0.14）因此胜过 "there"（0.08）。起草器是校准过的，置信度约等于接受率。同一个起草器，不用重训，比 EAGLE-1 快 20% 到 40%。同样的预算，在好预测的文本上长得深，在起草器拿不准的地方长得宽。
+        </p>
+        <p>
+            <strong>EAGLE-3</strong>：三处改动。一是融合目标模型的低、中、高三层特征（拼接后过一个全连接层得到 $g$），替代只读最后一层的 $h$。二是只预测 token，去掉特征损失。三是"训练即推理"：EAGLE-1 训练时只看真实的隐藏状态，后面的起草步从没练过在自己的猜测上继续；EAGLE-3 从第三个位置起读的是自己的输出，和推理时一样。没有了要匹配的隐藏状态，起草器才可以自由地读融合特征。
+        </p>
+        <p>
+            <strong>EAGLE-4</strong>：先一次性测出不同批大小、上下文长度、树大小下的验证延迟；长树时按"收益 ÷ 代价"决定加宽还是加深，比值低于阈值就停。同一个起草器，批大小 1 或长上下文时长出又宽又深的树，大批量时只是一条短链。它还换了一个便宜的 LM head：Llama-3-8B 的完整 LM head 是 4,096 × 128,256，约 5.25 亿个权重，比起草器那一层（2.2 亿）还大。EAGLE-4 先用一个 3,400 万权重的低秩头选出几百个候选，再只对这几百行算完整的 head（约 100 万权重）。起草成本降了 40% 以上，任何 token 仍然有机会进候选。
+        </p>
+        <p>
+            EAGLE 只需要在冻结的目标模型特征上训练一个小起草器，服务商可以给已经在跑的模型加上。课件举了两个生产案例：Meta 在 Llama 3 和 Llama 4 的服务栈里用 EAGLE（在线蒸馏、树注意力、批处理修复，H100 上），大批量下快 1.4 到 2.0 倍；Baseten 给客户模型训练 EAGLE-3 头，生产中快 1.5 到 2.5 倍。
+        </p>
+
+        <h3>5. 原生多 token 预测：DeepSeek-V3 MTP</h3>
+        <!-- Slides 37–38 (pages 39–40). -->
+        <p>
+            事后训练的起草器要追着目标模型的分布跑，每出一个新版本就要重训一个起草器。往前多预测几个 token 能让训练信号更密，也许还有助于规划；和主模型一起训练的模块天然和它对齐。
+        </p>
+        <p>
+            DeepSeek-V3 预训练时加了一个顺序的 MTP 模块：和主模型共享嵌入和输出头，自己只有一个 Transformer 块。它把主模型的隐藏状态 $h_i$ 和真实的第 $t+1$ 个 token 的嵌入归一化、拼接、投影后，预测第 $t+2$ 个 token。和 Medusa 的盲头不同，它保留了因果链。损失是 $L = L_{\text{main}} + \lambda L_{\text{MTP}}$，$\lambda$ 先 0.3 后 0.1；MTP 权重 14B，主模型 671B。推理时它就是一个 $k = 1$ 的起草器。接受率 85% 到 90% 时 $E = 1 + \alpha \approx 1.9$，实测每秒 token 数提高 1.8 倍，已经接近上限。
+        </p>
+
+        <h3>6. 并行和块起草：DFlash 和 DSpark</h3>
+        <!-- Slides 39–42 (pages 41–45). -->
+        <p>
+            EAGLE 这类自回归起草器起草 $k$ 个 token 要 $k$ 次顺序前向，起草延迟随 $k$ 增长，限制了往前猜多远。扩散语言模型能并行填很多位置，单独用质量不够；但当起草器时错误会被验证抓住，只有速度要紧。
+        </p>
+        <p>
+            DFlash 用一个轻量的块扩散起草器，以融合了目标模型多层的隐藏特征为条件，一次前向就预测出一个 16 token 的掩码块。不管块多长，起草成本都是一次前向。训练方式和使用方式一致：随机选锚点，把锚点之后的块遮住并行预测。
+        </p>
+        <p>
+            并行起草器沿着块越往后越不准，验证整块会浪费别的请求需要的算力。多验证几个 token 值不值，取决于每个请求的接受情况和当前负载，固定的验证长度对大多数请求都不对。DSpark 在 DFlash 的并行主干上加了一个轻量的顺序头、一个预测前缀能存活多长的置信度头，以及一个按负载为每个请求设定验证长度的调度器。
+        </p>
+        <p>
+            生产情况：DSpark 和 DeepSeek-V4 Flash、Pro 一起部署，在真实流量下由置信度头决定验证长度，每用户速度比 MTP-1 快 60% 到 85%。SGLang、vLLM、TensorRT-LLM 都支持 DFlash，在 vLLM 上换掉 EAGLE-3 只需改配置；NVIDIA 报告在 Gemma 4 31B 上最高 5.8 倍。
+        </p>
+
+        <h3>7. 复制和检索：不需要模型的起草</h3>
+        <!-- Slides 43–45 (pages 46–48). -->
+        <p>
+            Agent 负载的输出长而重复：代码编辑、SQL、工具调用在不同调用之间反复出现。模型起草器不利用这种重复，n-gram 查找只在当前提示里找。SuffixDecoding 在 CPU 上维护后缀树，一棵覆盖过去所有输出（全局），一棵覆盖当前请求；匹配最后 $p$ 个 token，按各个续写出现的次数起草一棵最多 $\alpha \cdot p$ 个 token 的树。
+        </p>
+        <p>
+            课件的例子：历史输出有 "fix the bug in parser"（两次）、"fix the bug in lexer"、"fix the test"。新请求以 "fix the" 结尾，匹配长度 $p = 2$；取 $\alpha = 1.5$，起草出现次数最多的路径，最多 3 个 token："bug in parser"。
+        </p>
+        <ul>
+            <li>起草几乎免费：CPU 上查树，而不是 GPU 前向，$c \approx 0$，长草稿也负担得起。</li>
+            <li>按证据投机：匹配越长，草稿越长；匹配不上就普通解码。</li>
+            <li>大部分收益来自全局树，也就是过去请求的历史。</li>
+            <li>效果取决于负载：Agent 任务上最高 5.3 倍，比 EAGLE-2/3 快 2.8 倍；开放聊天时要和 EAGLE-3 配合用。</li>
+        </ul>
+        <p>
+            这在生产里很常见。编辑文件时大部分内容不变，原文件本身就是草稿：一次前向验证一大段，只有改动的地方逐 token 解码。Cursor 的投机编辑让一个 70B 模型重写整个文件，由当前文件提供草稿，不跑起草模型，快 13 倍，约每秒 1,000 token。OpenAI 的 Predicted Outputs 让 API 调用者把预期输出（通常是当前文件）作为预测发过去，匹配的部分返回更快，但被拒绝的 token 照样计费。收益取决于文件保留了多少；整体重写时草稿几乎不被接受，退化成普通解码。
+        </p>
+    </section>
+
+    <section>
+        <h2>四、验证</h2>
+
+        <h3>1. SpecInfer：一次前向验证一棵树</h3>
+        <!-- Slides 48–50 (pages 51–53). -->
+        <p>
+            单条草稿往往早早出错，第一次拒绝就把后面的猜测全扔掉。小批量时验证前向的算力是闲的，检查很多条候选和检查一条差不多贵。SpecInfer 把小模型的猜测合并成一棵 token 树，用树掩码一次验证所有节点，用多步投机采样保证输出精确。
+        </p>
+        <p>
+            课件的例子："The cat" 之后，单链猜 "is on the"，第一个就错了，只得到目标模型补的 1 个 token。树在每个位置放两个候选："is" / "sat"，"sat" 之后 "on" / "down"，再往后 "the" / "mat"……"is" 被拒，但 "sat on the" 被接受，再加一个补的 "mat"，从 6 个验证节点得到 4 个 token。只要一层里有一个孩子通过，这一层就算通过，一次失误不再终结这一轮。批大小 1 时，6 个树节点和 3 个链式草稿花的都是同一次 3.3 毫秒的前向。
+        </p>
+        <p>
+            一次前向怎样检查所有分支（每个分支历史不同）：
+        </p>
+        <ol>
+            <li>展平：把所有节点接在上下文后面，位置编号 = $n$ + 深度。</li>
+            <li>掩码：每个节点只能看到上下文和自己的祖先，兄弟节点互相看不到。</li>
+            <li>打分：目标模型一次前向，得到每个节点的 $p$。</li>
+            <li>遍历：保留最长的通过路径，例如 1 → 3 → 6。</li>
+            <li>压紧：把这条路径的 KV 拷到第 $n+1$ 到 $n+3$ 个槽位。</li>
+        </ol>
+
+        <h3>2. 不规则批：所有请求一次展平</h3>
+        <!-- Slide 51 (page 54). -->
+        <p>
+            同一步里各请求的 $k$ 可以不同：A 起草 4 个，B 起草 2 个，C 关掉投机。请求 $i$ 贡献 $1 + k_i$ 个查询 token，展平成一个 9 token 的批，变长注意力按每个请求的偏移量（0、5、8）索引，偏移量每步重建。一次目标前向读一次权重服务全部 9 个 token，再按偏移切开、各自做接受或拒绝：A 得到 5 个输出位置，B 3 个，C 1 个。
+        </p>
+
+        <h3>3. 投机要多花算力</h3>
+        <!-- Slide 52 (page 55). -->
+        <p>
+            每保留一个 token，目标模型要花的计算是普通解码的 $(k+1)/E$ 倍（不算起草器）。$k = 4$ 时，$\alpha$ 从 0.9 降到 0.5，这个倍数从约 1.2 升到约 2.6。$\alpha = 0.8$ 时验证 5 个位置保留 3.36 个，扔掉 1.64 个。起草器的计算还要另加：1B 起草 8B 时 $k = 4$，每轮相当于 $k N_d / N_t = 0.6$ 次目标前向。在算力受限的情况下，吞吐按 $E/(k+1) &lt; 1$ 缩放，只要 $\alpha &lt; 1$，最优 $k$ 就是 0。所以 $k$ 要跟着负载变，不能固定。
+        </p>
+
+        <h3>4. Sequoia：选最好的树形</h3>
+        <!-- Slides 53–54 (pages 56–57). -->
+        <p>
+            固定形状的树越长越不涨；top-k 采样在某些温度下会漏掉真正的样本；没有哪个树大小适合所有 GPU。每个子位置的接受率可以对一对模型测一次，于是"给定节点预算，什么树最好"变成一个优化问题。Sequoia 用动态规划构造期望接受 token 最多的树，用无放回采样让验证稳健，用性能分析器按 GPU 选树的大小和深度。
+        </p>
+        <p>
+            期望接受数近似为所有节点"路径上置信度之积"的和：$E \approx \sum_{v \in T} \prod_{u \in \text{path}(v)} c_u$。例子里保留前 4 个节点，$E \approx 0.60 + 0.48 + 0.43 + 0.30 = 1.81$。路径价值只会越乘越小，所以取价值最高的 $m$ 个节点一定构成一棵树，贪心就行；动态规划能多找到最多 33% 的 token。接受的 token 数随树的大小大约按对数增长，而过了拐点验证成本线性增长。SGLang 里对应的参数是 <code>num-steps</code>（深度）、<code>eagle-topk</code>（宽度）、<code>num-draft-tokens</code>（$m$）。
+        </p>
+
+        <h3>5. 有损投机解码</h3>
+        <!-- Slides 55–61 (pages 58–64; listed as optional at the end of the deck). -->
+        <p>
+            精确的检查会拒绝"对但不一样"的 token。能不能接受它们？课件列出五个可以放松的地方，每一种都会改变输出分布：
+        </p>
+        <table>
+            <tr><th>放松哪里</th><th>做法</th><th>方法</th></tr>
+            <tr><td>起草什么</td><td>起草整段推理步骤，由目标模型或评判模型打分，只重新生成低分的步骤</td><td>SpecReason、Lookahead Reasoning、ConfSpec、SPEC-RL</td></tr>
+            <tr><td>什么算匹配</td><td>接受和目标选择很接近的 token，例如目标想要 "kitten" 时接受 "cat"，或相邻的图像 token</td><td>LANTERN、grouped SD、speech SSD、Spec-VLA</td></tr>
+            <tr><td>谁来验证</td><td>用便宜一些的目标模型副本验证：稀疏 KV 缓存或更少的激活专家</td><td>Dustin、MoE-Spec</td></tr>
+            <tr><td>检验规则</td><td>换成更宽松的接受规则：目标模型认为足够可能的就接受</td><td>Lenience、top-β、typical acceptance</td></tr>
+            <tr><td>加一个评判者</td><td>一个小分类器读目标模型在被拒 token 处的隐藏状态，判断不影响答案时推翻拒绝</td><td>Judge Decoding、AutoJudge、SelfJudge、FLy</td></tr>
+        </table>
+    </section>
+
+    <section>
+        <h2>五、在服务系统里优化投机解码</h2>
+
+        <h3>1. 一次引擎步骤里的四个阶段</h3>
+        <!-- Slide 63 (page 68). -->
+        <p>
+            一个 $k = 4$ 的请求在一步里经过：起草器起草 "on the mat"（接在已提交的 "The cat sat" 之后）；目标模型验证；采样器接受 "sat"、"on"，拒绝 "the" 及之后；调度器提交，并补一个目标模型采样的 "a"。vLLM 对"起草了、验证了、接受了"的 token 有一套一致的计数语义。
+        </p>
+
+        <h3>2. GPU 忙起来之前，草稿不花钱</h3>
+        <!-- Slides 64–65 (pages 69–70). -->
+        <p>
+            仍用 H200 + Llama-3-8B 的理想屋顶线（只算权重读取）。$k = 4$ 时每个请求每步贡献 5 个 token：
+        </p>
+        <table>
+            <tr><th>批大小</th><th>每步 token</th><th>每步时间</th><th>说明</th></tr>
+            <tr><td>1</td><td>5</td><td>3.3 ms</td><td>远低于 206，5 个和 1 个一样贵</td></tr>
+            <tr><td>16</td><td>80</td><td>3.3 ms</td><td>每用户从 299 升到 1,005 tok/s</td></tr>
+            <tr><td>64</td><td>320</td><td>5.2 ms</td><td>过了拐点；每用户 647 tok/s，总共 41K</td></tr>
+            <tr><td>256</td><td>1,280</td><td>20.8 ms</td><td>每用户 162 tok/s，总共 41K，都低于 $k=0$ 的 241 和 62K</td></tr>
+        </table>
+        <p>
+            拐点之后每多一个 token 约加 0.016 毫秒。（表中速度按 $\alpha = 0.8$、起草免费估算。）批处理和投机花的是同一批约 206 个空位：批处理换总吞吐，投机换单用户速度，怎么分是一个 SLO 选择。
+        </p>
+
+        <h3>3. 每一步选 $k$：TurboSpec（SmartSpec）</h3>
+        <!-- Slides 66–68 (pages 71–73). -->
+        <p>
+            在连续批处理下，请求率高或接受率低时，投机反而会抬高延迟：验证被拒的草稿占了别的请求的算力。最优 $k$ 取决于批大小和接受率，两者每步都在变，但接受长度和批处理后的步时都是可预测的。
+        </p>
+        <p>
+            做法是每一步跑一个 goodput 循环：用滑动平均跟踪 $\alpha$；对每个 $k$（包括 0）预测期望保留数 $E(k)$；用批内 token 数的线性模型预测步时 $T$；选 $E/T$ 最大的 $k$ 执行；下一步用实际接受情况更新 $\alpha$。$\alpha = 0.8$ 时，批大小 16 以内选 $k \approx 5$，64 时 $k \approx 2$，256 时 $k = 0$。课件按模型算的 goodput 相对普通解码：批 ≤ 16 最高约 2.08 倍，64 约 1.86 倍，256 时如果硬用 $k = 4$ 会降到 0.42 倍。
+        </p>
+        <ul>
+            <li>优化 goodput 而不是接受率：$\sum_i E_i(k_i)$ 除以步时。</li>
+            <li>起草有成本：1B 起草器每多起草一个要多 0.52 毫秒，所以即使小批量 $k$ 也有峰值。</li>
+            <li>不会比关掉更差：满载时它什么都不提；轻载时延迟最多降 3.2 倍。</li>
+        </ul>
+
+        <h3>4. 长上下文让投机重新划算：MagicDec</h3>
+        <!-- Slides 69–71 (pages 74–76). -->
+        <p>
+            通常认为投机只在小批量时划算。但长上下文时 KV 读取占主导，大批量也还是受带宽限制。原因是权重一次读取服务整个批，而 KV 缓存每个请求读自己的。批 32、每个请求 5 个 token 时，权重是每字节 160 次运算，接近 206；而 8K 上下文下每个请求 1 GB 的 KV 只服务自己的 5 个 token，用 GQA 时每字节约 4 次运算，$k$ 个草稿时是 $4(k+1)$，无论批多大都远低于 206。
+        </p>
+        <p>
+            Llama-3-8B、批 32、一张 H200：1K 上下文时每步读 16 GB 权重加少量 KV；8K 上下文时 KV 有 34 GB，总共 50.4 GB。MagicDec 让起草器用一个固定大小的稀疏 KV 缓存（几个注意力汇聚 token 加最近的窗口）起草，目标模型用完整缓存验证。起草成本不随上下文增长，起草器甚至可以就是目标模型本身。上下文超过约 4K 后，加速随批变大而增加，在 Llama-3.1-8B 上批 32 到 256 时最高 2.51 倍。
+        </p>
+
+        <h3>5. MoE 模型上要能关掉：Cascade</h3>
+        <!-- Slides 72–73 (pages 77–78). -->
+        <p>
+            MoE 模型里每个被验证的 token 路由到自己的专家，验证 $k$ 个草稿要读多得多的权重；一直开着投机最多让请求慢 1.5 倍。收益因模型和任务而异（Mixtral、$k = 3$：代码快 39%，数学慢 54%），但在一个请求的短时间窗口内比较稳定。
+        </p>
+        <p>
+            一个 Mixtral 层有 8 个专家、每个 token 用 2 个。解码 1 个 token 读 2 个专家；验证 8 个 token，按均匀路由估算要读 $N(1 - (1 - k/N)^n) \approx 7.2$ 个专家，是 3.6 倍（实测约 3 倍，因为相邻 token 常共用专家）。专家越细，伤害越大：同样 8 个 token，DeepSeek-V3 要读 7.2 倍的路由专家。
+        </p>
+        <p>
+            Cascade 定义效用 = token 收益 ÷ 验证成本。每个请求先短暂试几个 $k$，再用最好的 $k$ 跑一段较长的时间；效用低于 1 就关掉投机。关掉时起草器仍要跑以保持它的 KV 是新的，有 2% 到 3% 的开销。结果是最坏情况只慢 5%（原来是 1.5 倍），吞吐比固定 $k$ 高 7% 到 14%。
+        </p>
+
+        <h3>6. 在运行时决定 $k$</h3>
+        <!-- Slide 74 (page 79). -->
+        <p>
+            三个系统最大化的是同一个量：
+        </p>
+        <p>$$\text{Goodput} = \frac{\sum_i E_i(k_i)}{T\left(\sum_i (1 + k_i)\right)}$$</p>
+        <p>
+            区别只在怎样估计 $E$：SmartSpec 用接受历史，满载时选 $k = 0$，延迟最多降 3.2 倍；Cascade 用短时试验，最坏慢 5%；DSpark 用学出来的置信度头，按负载画像设定每个请求的验证长度，每用户快 60% 到 85%。
+        </p>
+    </section>
+
+    <section>
+        <h2>六、本讲小结</h2>
+        <!-- Slide 75 (page 80). -->
+        <p>
+            每个方法都在拉 $S = E/(ck+1)$ 的三个杠杆之一：
+        </p>
+        <table>
+            <tr><th>杠杆</th><th>思路</th><th>方法</th></tr>
+            <tr><td rowspan="4">提高 $E$（每次前向接受更多 token）</td><td>训练起草器贴近目标</td><td>DistillSpec、EAGLE-3</td></tr>
+            <tr><td>试一棵候选树</td><td>SpecInfer、EAGLE-2、Sequoia</td></tr>
+            <tr><td>接受差不多对的</td><td>Judge Decoding</td></tr>
+            <tr><td>只验证可能存活的前缀</td><td>DSpark</td></tr>
+            <tr><td rowspan="3">压低 $ck$（让起草更便宜）</td><td>复用目标模型</td><td>LayerSkip、Medusa、EAGLE、MTP</td></tr>
+            <tr><td>一次前向起草全部 $k$ 个</td><td>DFlash、DSpark</td></tr>
+            <tr><td>复制已见过的文本</td><td>n-gram 查找、SuffixDecoding</td></tr>
+            <tr><td rowspan="3">让验证保持一步</td><td>按负载定 $k$</td><td>SmartSpec、EAGLE-4</td></tr>
+            <tr><td>长上下文时投机</td><td>MagicDec</td></tr>
+            <tr><td>MoE 上关掉</td><td>Cascade</td></tr>
+        </table>
+        <p>
+            课件预告的下一讲：11 月 16 日学生主讲 KV 缓存优化与模型结构，11 月 18 日学生分享作业 4 的推理引擎（这两次都没有公开课件）。实际下一份公开的课件是 11 月 30 日的量化，见第十五篇。
+        </p>
+        <p>
+            推理算法角度对投机解码的讲法，可以对照本站 <a href="../11-664-LM-Inference/index.html">CMU 11-664</a> 里的推测解码部分；GPU 屋顶线模型见第十讲。
+        </p>
+    </section>
+
+    <footer class="document-footer">
+        <p>Harvard CS2680: Modern AI Systems: Agents and System Optimizations &copy; Fall 2026</p>
+        <nav class="footer-nav">
+            <a href="13_批处理分页与并行.html">&larr; 上一讲</a>
+            <a href="index.html">返回主目录</a>
+            <a href="15_模型量化.html">下一讲 &rarr;</a>
+        </nav>
+    </footer>
+</article>
+
+</body>
+</html>
