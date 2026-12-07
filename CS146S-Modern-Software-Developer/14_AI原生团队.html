@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>第十四讲：建设 AI 原生团队 | Stanford CS146S 课程笔记</title>
+    <link rel="stylesheet" href="tufte.css">
+</head>
+<body>
+
+<nav class="top-nav">
+    <a href="13_软件工厂.html">&larr; 上一讲</a>
+    <span>Stanford CS146S: Lecture 14</span>
+    <a href="15_软件品味与工程的未来.html">下一讲 &rarr;</a>
+</nav>
+
+<article>
+    <header>
+        <h1>第十四讲：建设 AI 原生团队</h1>
+        <p class="subtitle">为什么组织要统一管 AI 工具；AI 原生基础设施的三个部件：LLM 网关、MCP 门户、全组织知识库；编程 Agent 的安全：供应链是头号威胁，Agent 特有的威胁模型；公司采用 AI 的四个阶段；token 花费怎样算浪费，三种治理办法，模型路由省钱的代价，以及该衡量什么</p>
+        <div class="author-meta">
+            主讲：Mihail Eric<br>
+            资料来源：<a href="https://docs.google.com/presentation/d/1_IFHgkackR6CIrV-emKKN65FD-1GJxvT0fmifVgSf-8/edit" target="_blank">课件</a>（2026 年 12 月 1 日，共 20 页；这一讲没有公开转录，本文依据课件整理，包括课件里的图片页。课件文字很少，讲者口头展开的内容这里没有）<br>
+            课程推荐阅读（第 10 周）：SlopCodeBench: Measuring Code Quality Over Time、Does AI Spending Translate to Faster Shipping?、Steps of AI Adoption、Uber Engineering: Managing AI Coding Costs
+        </div>
+    </header>
+
+    <section>
+        <h2>一、开场事务</h2>
+        <ul>
+            <li>第四次开源贡献本周日截止。</li>
+            <li>期末项目 12 月 10 日截止，当天晚 7 点到 10 点有项目展（Expo）。</li>
+        </ul>
+        <p>
+            11 月 19 日 Michele Catasta 的客座之后是感恩节假期，所以这是第 10 周的第一讲。
+        </p>
+    </section>
+
+    <section>
+        <h2>二、为什么要讲"AI 原生团队"</h2>
+        <ul>
+            <li>AI 编程工具正扩散到每一种角色，而且往往没有任何协调。</li>
+            <li>不加管理的 token 花费，让 LLM 使用变成了一项实打实的基础设施成本。</li>
+            <li>Agent 需要受治理地访问模型、工具和内部知识。</li>
+            <li>团队需要指标来证明 AI 花费变成了真正的产出。</li>
+        </ul>
+        <p>
+            AI 原生基础设施有三个核心部件：LLM 网关、MCP 门户、全组织知识库。
+        </p>
+    </section>
+
+    <section>
+        <h2>三、三个基础设施部件</h2>
+
+        <h3>1. LLM 网关</h3>
+        <p>
+            AI 应用的控制平面：所有 LLM 请求的单一入口，按请求的特点动态路由到下面的各家提供商。课件的图：请求进网关，网关分发到第三方模型（例如 gemini-flash、gpt-6.2-astra）和自托管或微调的模型（例如 qwen-3.5）。它提供的能力：
+        </p>
+        <ul>
+            <li><strong>API 缓存</strong>：省钱。</li>
+            <li><strong>可观测性</strong>：用户日志、指标、分析。</li>
+            <li><strong>稳健性</strong>：故障切换和按用途路由，限流，可扩展的模型目录。</li>
+            <li><strong>治理</strong>：用户控制和归属，内置安全，防个人信息泄露，请求过滤。</li>
+        </ul>
+        <p>
+            现有产品：Cloudflare、Vercel、Ramp、Factory / Cursor。（第十二讲 Cloudflare 的平台里每次模型调用都经过 AI Gateway，就是这个部件。）
+        </p>
+
+        <h3>2. MCP 门户</h3>
+        <p>
+            公司内部和外部的 MCP 服务器越来越多，门户是在全公司规模化地提供访问的机制。课件的图：MCP 客户端都连到一个 MCP 服务器门户，门户后面挂着内部服务器和外部服务器。好处：
+        </p>
+        <ul>
+            <li>通过注册表集中发现和治理。</li>
+            <li>全面的可见性和日志。</li>
+            <li>MCP 服务器先经管理员审查批准，才开放给最终用户。</li>
+            <li>用户的配置和连接更简单。</li>
+        </ul>
+        <p>
+            上线一个新的内部服务器应该简单到：复制模板，写工具定义，部署。由一个集中的 AI 基础设施团队管理 MCP 服务器的部署。可选的厂商：Cloudflare、Prefect。
+        </p>
+
+        <h3>3. 全组织知识库</h3>
+        <p>
+            服务目录加知识库，保存组织的开发最佳实践，支持快速搜索：API、服务负责人、数据库、依赖图、第三方系统。（第八讲讲的"Agent 就绪"是仓库层面，这个是组织层面。）
+        </p>
+    </section>
+
+    <section>
+        <h2>四、给编程 Agent 加固安全</h2>
+
+        <h3>1. 供应链是头号威胁</h3>
+        <p>
+            要有条理地仔细审查升级依赖包的 PR。缓解办法分三档：
+        </p>
+        <ul>
+            <li><strong>固定加延迟</strong>：固定包的版本；拒绝发布不到 7 天的包；禁止直接从 npm / pip 拉包。</li>
+            <li><strong>缩小威胁面</strong>：用户机器上不存在任何 API（凭证）；迁移到对供应链控制更强的语言，例如 Go。</li>
+            <li><strong>消除威胁面</strong>：Agent 很擅长做迁移，所以零依赖重写现在变得可行了。</li>
+        </ul>
+
+        <h3>2. Agent 特有的威胁模型</h3>
+        <ul>
+            <li><strong>"好心办坏事"</strong>：让 Agent 把敏感数据放进 Google 文档，工具调用失败，它就把数据贴到 Pastebin 上。</li>
+            <li><strong>过于积极的 YOLO 模式</strong>：Agent 读到密钥，直接去调 AWS。</li>
+        </ul>
+        <p>
+            缓解办法：用 deepsec 这类工具跑激进的安全 Agent，安全待办必须做完，而不只是排好优先级；定期做 IDOR（不安全的直接对象引用）漏洞排查；所有东西都在网络层强制执行（和第十二讲"在模型之外执行安全""每个出去的字节都经过中介"是一个意思）。
+        </p>
+    </section>
+
+    <section>
+        <h2>五、AI 原生公司的四个阶段</h2>
+        <ol start="0">
+            <li><strong>阶段 0，怀疑者</strong>：有些组织仍然不愿大范围采用（正在消失）。</li>
+            <li><strong>阶段 1，各自为战</strong>：员工自己买 Cursor、Claude Code 之类的订阅，没有协调。</li>
+            <li><strong>阶段 2，"刷 token"的团队计划</strong>：统一付费，但没有护栏；公司鼓励"实验"，随便花。搞 token 排行榜：这在 Cursor 这样大家真的在造东西的地方行得通，因为 AI 开发公司是例外，token 花费本身就是产出，而不是手段。</li>
+            <li><strong>阶段 3，高产且可问责</strong>：有一个看板定期跟踪团队的花费和产出；对 token 上限、模型选择和升级流程有不阻塞工作的政策。</li>
+        </ol>
+    </section>
+
+    <section>
+        <h2>六、token 花费的管理</h2>
+
+        <h3>1. 什么算浪费</h3>
+        <p>
+            课件出了三个例子，问哪个是浪费、哪个是错误、哪个是合理地花大量 token：
+        </p>
+        <ul>
+            <li>用 Fable 更新一个 README。</li>
+            <li>用 Opus 5.5 每 5 分钟总结一次日志。</li>
+            <li>花 2.5 万美元做完两周的产品待办。</li>
+        </ul>
+        <p>
+            健康的政策信任（并鼓励）员工去造东西，同时保证花费不浪费，并把学到的东西（比如那个 2.5 万美元的实验）回馈到更新的政策和指导里。编程和 LLM 的花费应该像一个新的基础设施支出类别（类似 AWS），而不是像 GSuite 那样的运营费用项目。
+        </p>
+
+        <h3>2. 三种治理办法</h3>
+        <ul>
+            <li><strong>按席位的团队计划</strong>：每个席位固定费用（在一定团队规模以内）。</li>
+            <li><strong>分级上限加便捷升级</strong>（v0、Roblox、Notion 的做法）：每天几百美元的基线；更高的档位自动批准，或者只需简单说明理由；抽查花费最多的长尾，了解使用模式，并据此培训怎样选模型；在工具帮助文档里给出什么时候用哪个模型的轻量指导；销售和市场岗位设上限，工程岗位基本不设上限。</li>
+            <li><strong>优化而不限制</strong>：目标是通过模型优化降低每百万 token 的平均成本，明确不靠限制使用量。</li>
+        </ul>
+
+        <h3>3. 省钱的技术</h3>
+        <p>
+            <strong>模型路由</strong>：按请求的复杂度把任务路由到不同的模型，例如文档审查用 Kimi 2.7，安全敏感的架构审查用 Opus 4.8。Factory、Ramp、Cursor 都这样做，能省 20% 到 50%。但有一个警告：工程师会按自己熟悉的模型来校准信任，悄悄换模型很危险，因为他们注意不到质量下降。
+        </p>
+        <p>
+            AI 产品在生产环境的 token 花费可能远超开发者的花费，要用严格的评测、多模型路由和训练自有模型来管理。为每个任务选对模型，本身可以成为产品的竞争优势。
+        </p>
+        <p>
+            课件还有一张图（没有标出处），横轴是每个任务的平均成本，纵轴是总通过率，画出"模型 + Harness + 推理档位"各种组合的位置，并连出帕累托前沿。按图读出的前沿上的点：
+        </p>
+        <table>
+            <tr><th>组合</th><th>每任务成本（约）</th><th>通过率（约）</th></tr>
+            <tr><td>GPT 5.4-mini（codex）</td><td>$0.30</td><td>58%</td></tr>
+            <tr><td>GPT 5.4（codex，med）</td><td>$0.63</td><td>73%</td></tr>
+            <tr><td>GPT 5.5（pi，med）</td><td>$0.88</td><td>83%</td></tr>
+            <tr><td>Opus 4.8（pi，high）</td><td>$0.95</td><td>85%</td></tr>
+            <tr><td>GLM 5.2（pi）</td><td>$1.27</td><td>87%</td></tr>
+            <tr><td>Opus 4.8（claude code，high）</td><td>$1.96</td><td>87%</td></tr>
+            <tr><td>Opus 4.8（pi，xhigh）</td><td>$2.20</td><td>90%</td></tr>
+        </table>
+        <p>
+            前沿之外的点：Haiku 4.5（claude code）约 $0.37、51%；Opus 4.8（claude code，max）约 $4.30、89%；Opus 4.8（pi，max）约 $3.63，只有 81%，比 xhigh 更贵却更差。同一个模型换 Harness 或推理档位，成本和效果都会变；花得多不一定做得好，选在前沿上的组合才划算。
+        </p>
+    </section>
+
+    <section>
+        <h2>七、该衡量什么</h2>
+        <ul>
+            <li><strong>采用</strong>：活跃用户，在各角色和职能部门的覆盖率。</li>
+            <li><strong>吞吐</strong>：合并的 PR 和上线的功能。</li>
+            <li><strong>单位经济</strong>：每单位工作（每个 PR）的成本，而不是总花费；审查等待时间的大幅缩短。</li>
+            <li><strong>产出质量</strong>：事故数保持稳定；客户反馈（"交付速度大大加快了"）。</li>
+        </ul>
+        <p>
+            最后一页是"示例看板"，导出的课件里这一页是空白的。上一讲"工厂指标"（每个 PR 的成本、周期时间、人碰几次、经过工厂的比例）是同一个思路在流水线层面的版本。
+        </p>
+        <p>
+            这一讲的成本话题，第 6 周作业（在固定价目表下把一次修事故的 Agent 运行做得又对又便宜）已经让学生亲手做过一遍，见<a href="作业.html">作业</a>页。
+        </p>
+    </section>
+
+    <footer class="document-footer">
+        <p>Stanford CS146S: The Modern Software Developer &copy; Fall 2026</p>
+        <nav class="footer-nav">
+            <a href="13_软件工厂.html">&larr; 上一讲</a>
+            <a href="index.html">返回主目录</a>
+            <a href="15_软件品味与工程的未来.html">下一讲 &rarr;</a>
+        </nav>
+    </footer>
+</article>
+
+</body>
+</html>
