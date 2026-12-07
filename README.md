@@ -47,9 +47,9 @@ Stanford、CMU、Harvard、MIT、Berkeley 和 ETH Zürich 2025-2026 学年 AI �
 | [Stanford CS336](https://joyce9896.github.io/frontier-ai-courses/CS336-Language-Modeling-from-Scratch/) | 从零实现语言模型 |
 | [CMU 11-664/763](https://joyce9896.github.io/frontier-ai-courses/11-664-LM-Inference/) | 语言模型推理算法与推理效率 |
 | [Stanford CS329A](https://joyce9896.github.io/frontier-ai-courses/CS329A-Self-Improving-AI-Agents/) | 自我改进的 Agent |
-| [CMU 11-768](https://joyce9896.github.io/frontier-ai-courses/11-768-AI-Agents/) | AI Agent 的构建、训练与安全（课程进行中） |
-| [Harvard CS2680](https://joyce9896.github.io/frontier-ai-courses/CS2680-Modern-AI-Systems/) | 现代 AI 系统：从 Claude Code、Agent 设计到 LLM 推理服务、GPU 编程、批处理调度与并行，附五个作业梳理（课程进行中） |
-| [Stanford CS146S](https://joyce9896.github.io/frontier-ai-courses/CS146S-Modern-Software-Developer/) | 现代软件开发者：编程 Agent 的内部、RePPIT 规格驱动开发、MCP、Skill、常驻 Agent、AGENTS.md、Agent 就绪的代码库、Agent 代码审查、后台 Agent，附五个作业梳理，另有 11 篇讲者访谈补充（课程进行中） |
+| [CMU 11-768](https://joyce9896.github.io/frontier-ai-courses/11-768-AI-Agents/) | AI Agent 的构建、训练与安全，2026 年秋季 21 讲：工具调用、上下文、记忆、规划、编程与电脑操作 Agent、SFT 与 RL、安全、多 Agent、人机协作、轨迹搜索与树搜索、怎样信任 Agent |
+| [Harvard CS2680](https://joyce9896.github.io/frontier-ai-courses/CS2680-Modern-AI-Systems/) | 现代 AI 系统：从 Claude Code、Agent 设计到 LLM 推理服务、GPU 编程、批处理调度与并行、投机解码、量化，以及为 Agent 服务的路由、调度、缓存与沙箱，16 讲附五个作业梳理 |
+| [Stanford CS146S](https://joyce9896.github.io/frontier-ai-courses/CS146S-Modern-Software-Developer/) | 现代软件开发者：编程 Agent 的内部、RePPIT 规格驱动开发、MCP、Skill、常驻 Agent、AGENTS.md、Agent 就绪的代码库、Agent 代码审查、后台 Agent、软件工厂、AI 原生团队与成本治理、软件品味，15 讲附六个作业梳理，另有 11 篇讲者访谈补充 |
 | [Stanford CS25](https://joyce9896.github.io/frontier-ai-courses/CS25-Transformers-United/) | Transformer 前沿研讨 |
 | [Stanford CME296](https://joyce9896.github.io/frontier-ai-courses/CME296-Diffusion-and-Large-Vision-Models/) | 扩散模型与视觉生成 |
 | [Andrej Karpathy YouTube](https://joyce9896.github.io/frontier-ai-courses/Andrej-Karpathy-YouTube/) | Karpathy 全部 17 条视频，每条一篇：micrograd、makemore、从零构建 GPT、分词器、复现 GPT-2、LLM 原理与日常用法，外加一篇讲法拆解 |
