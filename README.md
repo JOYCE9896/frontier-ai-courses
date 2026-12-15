@@ -56,7 +56,7 @@ Stanford、CMU、Harvard、MIT、Berkeley 和 ETH Zürich 2025-2026 学年 AI �
 | [吴恩达 Agentic AI](https://joyce9896.github.io/frontier-ai-courses/Andrew-Ng-Agentic-AI/) | DeepLearning.AI 的 Agent 构建课，5 个模块 31 节视频：反思、工具使用与 MCP、评测与错误分析、规划、多 Agent 协作 |
 | [AI Engineer 大会直播](https://joyce9896.github.io/frontier-ai-courses/AI-Engineer-Livestreams/) | AI Engineer 大会 YouTube 全部 40 条直播（2023–2026），39 篇、683 节演讲笔记，每节附直播时间点链接：RAG、Agent、MCP、评测、编程 Agent、Harness 工程 |
 | [Dwarkesh Podcast](https://joyce9896.github.io/frontier-ai-courses/Dwarkesh-Podcast/) | 2025-09 到 2026-11 最好的 21 期 AI 访谈加一篇短文合集，22 篇、211 节：Karpathy、Ilya、Sutton、Dario、Satya、黄仁勋、Musk、Dylan Patel、Reiner Pope、递归自我改进讨论 |
-| [Lauren Tan](https://joyce9896.github.io/frontier-ai-courses/Lauren-Tan-Grok-Bot/) | Grok Bot 工程负责人“土豆姐”2026 年 9–11 月的 3 期访谈和演讲，34 节：团队在用的 Bot、一个月 11,000 个 PR 怎样守住质量、AI 同事的身份和权限 |
+| [Lauren Tan](https://joyce9896.github.io/frontier-ai-courses/Lauren-Tan-Grok-Bot/) | Grok Bot 工程负责人“土豆姐”2026 年 9–12 月的 4 期访谈和演讲，45 节：团队在用的 Bot、一个月 11,000 个 PR 怎样守住质量、AI 同事的身份和权限 |
 | [How to Scale Your Model](https://joyce9896.github.io/frontier-ai-courses/How-to-Scale-Your-Model/) | Google DeepMind 的大模型扩展书，导读加 12 章：roofline、TPU/GPU、分片与集合通信、训练并行、推理、LLaMA 3 算例，含习题解答 |
 | [Smol Training Playbook](https://joyce9896.github.io/frontier-ai-courses/Smol-Training-Playbook/) | Hugging Face 训练 SmolLM3 的完整记录，导读加 8 章：消融实验、架构与超参数、数据配方、训练中排错、SFT/偏好优化/RL 后训练、GPU 集群基础设施 |
 | [Ultra-Scale Playbook](https://joyce9896.github.io/frontier-ai-courses/Ultra-Scale-Playbook/) | Hugging Face 的 GPU 集群训练手册，导读加 12 篇：显存账、数据并行与 ZeRO、张量/序列/上下文/流水线/专家并行、5D 组合与选配置、GPU kernel、FlashAttention、FP8 混合精度 |
@@ -68,7 +68,7 @@ Stanford、CMU、Harvard、MIT、Berkeley 和 ETH Zürich 2025-2026 学年 AI �
 | [可解释性与对齐](https://joyce9896.github.io/frontier-ai-courses/Interpretability-and-Alignment/) | 零基础导读 + Anthropic Transformer Circuits 12 篇代表论文（2021–2026：电路、归纳头、叠加、SAE、归因图、模型生物学、内省、情绪、全局工作空间）+ ARENA 四章练习梳理 |
 | [Stanford CS231N](https://joyce9896.github.io/frontier-ai-courses/CS231N-Computer-Vision/) | 计算机视觉，2025 年春季 18 讲：CNN、Transformer、检测分割、视频、自监督、生成模型、视觉语言模型、三维视觉、机器人学习 |
 | [Stanford CS224R](https://joyce9896.github.io/frontier-ai-courses/CS224R-Deep-Reinforcement-Learning/) | 深度强化学习，2025 年春季 18 讲 + 辅导课：模仿学习、策略梯度、PPO、SAC、Q 学习、离线 RL、基于模型、RLHF/DPO、推理 RL、仿真到真实，附 2026 版幻灯片新增内容 |
-| [Berkeley LLM Agents MOOC](https://joyce9896.github.io/frontier-ai-courses/Berkeley-LLM-Agents-MOOC/) | 三季智能体公开课（2024 秋、2025 春、2025 秋）35 讲：推理、Agent 框架、编程与电脑操作 Agent、形式化数学、RL 后训练、评测与安全 |
+| [Berkeley LLM Agents MOOC](https://joyce9896.github.io/frontier-ai-courses/Berkeley-LLM-Agents-MOOC/) | 三季智能体公开课（2024 秋、2025 春、2025 秋）36 讲：推理、Agent 框架、编程与电脑操作 Agent、形式化数学、RL 后训练、评测与安全 |
 
 ### 产业与系统
 
