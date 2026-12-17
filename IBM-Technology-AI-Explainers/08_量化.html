@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>量化：让模型变小变快 | IBM Technology AI 科普短视频笔记</title>
+    <link rel="stylesheet" href="../11-768-AI-Agents/tufte.css?v=2">
+    <style>
+        table { border-collapse: collapse; width: 100%; font-size: 0.9em; margin: 1em 0; }
+        th, td { border-bottom: 1px solid #ccc; padding: 0.35em 0.5em; text-align: left; vertical-align: top; }
+        p.ts { font-size: 0.85em; color: #777; margin-top: -0.6em; }
+        .board { background: #f6f6f2; border-left: 3px solid #999; padding: 0.6em 1em; }
+        .board p { text-align: left; }
+    </style>
+</head>
+<body>
+<nav class="top-nav">
+    <span><a href="07_上下文窗口.html">&larr; 上一篇</a></span>
+    <span><a href="index.html">IBM Technology AI 科普短视频笔记</a> · 08 · 基础</span>
+    <span><a href="09_KV缓存.html">下一篇 &rarr;</a></span>
+</nav>
+<article>
+    <header>
+        <h1>08 · 量化：让模型变小变快</h1>
+        <p class="subtitle">一个 70B 模型用 FP16 要 140GB，INT8 约 70GB，INT4 约 35GB；量化怎样逐层把数值映射到更少的位，精度损失有多大，PTQ 和 QAT 的区别</p>
+        <div class="author-meta">
+            主讲：Grace Ableidinger（IBM） · 发布日期：2026 年 10 月 29 日 · 时长：8:01 · 播放：36.3 万（2026-12-17） · 整理：Joyce（<a href="https://github.com/JOYCE9896" target="_blank">@JOYCE9896</a>）<br>
+            资料来源：IBM Technology YouTube 公开视频 <a href="https://www.youtube.com/watch?v=mmns33BsBcY" target="_blank">What Is Quantization? How AI Models Get Smaller &amp; Faster</a>（本文依据视频字幕整理，中文转述和讲解，不是逐字翻译；光板上的图根据字幕里的指代复原，可能与画面有出入；版权归 IBM）
+        </div>
+    </header>
+    <section>
+        <h2>这一期讲什么</h2>
+        <p>2026 年 11 月的视频，播放增长很快。主讲先给量化下定义，然后用一个 700 亿参数模型算一遍显存账，再用“0—100 映射到 0—10”的玩具例子讲量化怎么做，最后讲精度代价和两种做法。</p>
+        <ol>
+            <li><a href="#t01">量化是什么</a> · <a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=0s" target="_blank">0:00</a></li>
+            <li><a href="#t02">参数是旋钮，旋钮很多</a> · <a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=51s" target="_blank">0:51</a></li>
+            <li><a href="#t03">算一笔账：70B 模型要 140GB</a> · <a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=91s" target="_blank">1:31</a></li>
+            <li><a href="#t04">不能直接砍掉一半位数</a> · <a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=133s" target="_blank">2:13</a></li>
+            <li><a href="#t05">逐层映射：一个玩具例子</a> · <a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=173s" target="_blank">2:53</a></li>
+            <li><a href="#t06">常见格式和省下的空间</a> · <a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=261s" target="_blank">4:21</a></li>
+            <li><a href="#t07">代价：像照片变得越来越模糊</a> · <a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=334s" target="_blank">5:34</a></li>
+            <li><a href="#t08">PTQ 和 QAT</a> · <a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=393s" target="_blank">6:33</a></li>
+            <li><a href="#t09">小结</a> · <a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=436s" target="_blank">7:16</a></li>
+        </ol>
+    </section>
+    <section id="t01">
+        <h2>量化是什么</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=0s" target="_blank">0:00</a></p>
+        <p>量化在数字通信、信号处理、边缘设备里到处都有。定义：把数值信息用更低的精度存储，以节省空间或计算。在 AI 里，常说的是给大语言模型做量化。它是缩小模型体积而不明显损失准确率的最简单有效的办法之一，从手机上的模型到大型推理集群都在用。</p>
+    </section>
+    <section id="t02">
+        <h2>参数是旋钮，旋钮很多</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=51s" target="_blank">0:51</a></p>
+        <p>模型就是一大堆权重和激活值（参数），可以把每个参数想成训练时调好的一个小旋钮，用来表示知识。知识很复杂，所以旋钮很多：有的稠密模型 300 多亿参数，Llama 3 有 700 亿参数的版本，前沿模型据估计有上万亿。每个参数都要存，每个存多细，决定了整个模型要多少空间、显存和算力。</p>
+    </section>
+    <section id="t03">
+        <h2>算一笔账：70B 模型要 140GB</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=91s" target="_blank">1:31</a></p>
+        <p>大多数模型用 FP16 或 BF16 存储，每个参数 16 位，也就是 2 字节。700 亿 × 2 字节 ≈ 140GB，比很多数据中心单卡 GPU 的显存还大。所以要减少每个参数占的空间。</p>
+    </section>
+    <section id="t04">
+        <h2>不能直接砍掉一半位数</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=133s" target="_blank">2:13</a></p>
+        <p>浮点数不是一串简单的数字，它分成几段：符号、大小（指数）、细节（尾数）。随便截掉几位，可能得到一个完全不同的数。所以需要一套能稳定地把数值转成低精度、再转回来的方法。</p>
+    </section>
+    <section id="t05">
+        <h2>逐层映射：一个玩具例子</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=173s" target="_blank">2:53</a></p>
+        <p>模型由很多层组成，量化和推理一样逐层进行。对每一层，先看这一层数值的范围。假设第一层的值在 0 到 100 之间，要映射到只能表示 0 到 10 的更小集合：把每个值按比例缩小，再四舍五入到最近的可表示值。比如 53 → 5.3 → 5。</p>
+        <p>映射做得好，就能尽量保留原来的范围、减少信息损失。她说明这是简化版，真实模型的操作更复杂，但思路就是这样。</p>
+    </section>
+    <section id="t06">
+        <h2>常见格式和省下的空间</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=261s" target="_blank">4:21</a></p>
+        <table>
+            <tr><th>格式</th><th>每个参数</th><th>70B 模型大约</th></tr>
+            <tr><td>FP16 / BF16</td><td>16 位（2 字节）</td><td>140 GB</td></tr>
+            <tr><td>FP8 / INT8</td><td>8 位（1 字节）</td><td>70 GB</td></tr>
+            <tr><td>INT4</td><td>4 位（半字节）</td><td>35 GB</td></tr>
+        </table>
+        <p>模型名字里常能看到精度标记，例如 8B 参数量化到 FP8；或者权重是 8 位、激活仍是 16 位（常写成 W8A16）。</p>
+    </section>
+    <section id="t07">
+        <h2>代价：像照片变得越来越模糊</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=334s" target="_blank">5:34</a></p>
+        <p>“量化有得也有失”：精度降了，显存省了，存下的信息细节也少了。就像照片越来越像素化，最后认不出原图。量化过头，准确率就会下降。</p>
+        <p>INT8 量化下大多数模型准确率基本不变，延迟明显改善；INT4 砍得更狠，准确率损失才是真风险，但映射做得仔细，也能接近原模型。她特别说明“真风险”是零点几个百分点到 1% 的量级，通常保持在原模型准确率的 90% 以上。</p>
+    </section>
+    <section id="t08">
+        <h2>PTQ 和 QAT</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=393s" target="_blank">6:33</a></p>
+        <p>训练后量化（PTQ）：拿训练好的模型事后压缩，快，也最常见。</p>
+        <p>量化感知训练（QAT）：训练时就模拟低精度，让模型一边学一边适应精度损失。更耗时间和算力，但在 INT4 这类激进量化下表现更稳，PTQ 在这时更容易掉准确率。</p>
+    </section>
+    <section id="t09">
+        <h2>小结</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=436s" target="_blank">7:16</a></p>
+        <p>量化把模型的数字逐层用更低精度存储，到 INT8 或 INT4；可以在训练后（PTQ）或训练中（QAT）做。本质是用一点精度换显存和速度，推多远取决于模型必须保住什么。结尾问观众：你们生产环境用什么精度？</p>
+    </section>
+    <section id="board">
+        <h2>光板上画了什么</h2>
+        <div class="board">
+        <p>左上写 70B × 2 bytes = 140GB。中间画一层的数值条：0 到 100 的长条映射到 0 到 10 的短条，标出 53 → 5.3 → 5。右边一列格式：FP16（2 bytes）→ FP8/INT8（1 byte）→ INT4（½ byte），旁边分别写 140 / 70 / 35 GB。下方画一张逐渐像素化的图片示意精度损失，最底下分两栏写 PTQ（after training，fast）和 QAT（during training，better at INT4）。</p>
+        </div>
+    </section>
+    <section id="how">
+        <h2>怎么讲的</h2>
+        <ul>
+            <li><b>开头先拉远再拉近</b>：先说量化在通信、信号处理里早就有，再收到大模型上。</li>
+            <li><b>先算账再讲方法</b>：70B × 2 字节 = 140GB，比单卡显存还大，观众先感到“必须压缩”。</li>
+            <li><b>先说为什么不能偷懒</b>：不能直接砍掉一半位数，因为浮点数分成几段，这为后面的映射方法做铺垫。</li>
+            <li><b>玩具例子</b>：0—100 映射到 0—10，53 变 5，一个数就讲清了缩放加取整。</li>
+            <li><b>给风险定量</b>：“真风险”指零点几到 1%，避免观众高估损失。</li>
+            <li><b>结尾邀请评论</b>：问观众生产环境里用什么精度。</li>
+        </ul>
+    </section>
+    <section id="quotes">
+        <h2>原话摘录</h2>
+        <ul>
+            <li>“quantization giveth and taketh away”（<a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=334s" target="_blank">5:34</a>）</li>
+            <li>“It&#x27;s kind of like a photo becoming more and more pixelated”（<a href="https://www.youtube.com/watch?v=mmns33BsBcY&t=343s" target="_blank">5:43</a>）</li>
+        </ul>
+    </section>
+    <footer class="document-footer">
+        <p>IBM Technology · What Is Quantization? How AI Models Get Smaller &amp; Faster · Notes curated by Joyce</p>
+    </footer>
+</article>
+</body>
+</html>

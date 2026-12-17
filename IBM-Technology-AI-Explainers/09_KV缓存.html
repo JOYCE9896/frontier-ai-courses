@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KV 缓存与分页注意力 | IBM Technology AI 科普短视频笔记</title>
+    <link rel="stylesheet" href="../11-768-AI-Agents/tufte.css?v=2">
+    <style>
+        table { border-collapse: collapse; width: 100%; font-size: 0.9em; margin: 1em 0; }
+        th, td { border-bottom: 1px solid #ccc; padding: 0.35em 0.5em; text-align: left; vertical-align: top; }
+        p.ts { font-size: 0.85em; color: #777; margin-top: -0.6em; }
+        .board { background: #f6f6f2; border-left: 3px solid #999; padding: 0.6em 1em; }
+        .board p { text-align: left; }
+    </style>
+</head>
+<body>
+<nav class="top-nav">
+    <span><a href="08_量化.html">&larr; 上一篇</a></span>
+    <span><a href="index.html">IBM Technology AI 科普短视频笔记</a> · 09 · 基础</span>
+    <span><a href="10_不生成文字的模型.html">下一篇 &rarr;</a></span>
+</nav>
+<article>
+    <header>
+        <h1>09 · KV 缓存与分页注意力</h1>
+        <p class="subtitle">用户一多 GPU 显存就爆，往往不是模型的错，而是推理时显存怎么用；预填充和解码两个阶段，KV 缓存省掉重复计算，vLLM 的分页注意力减少显存浪费，外加四个可调的部署参数</p>
+        <div class="author-meta">
+            主讲：Legare Kerrison（IBM / Red Hat，AI 开发者倡导） · 发布日期：2026 年 6 月 30 日 · 时长：11:15 · 播放：28.0 万（2026-12-17） · 整理：Joyce（<a href="https://github.com/JOYCE9896" target="_blank">@JOYCE9896</a>）<br>
+            资料来源：IBM Technology YouTube 公开视频 <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg" target="_blank">How KV Cache Speeds Up LLMs for Faster AI Models on GPUs</a>（本文依据视频字幕整理，中文转述和讲解，不是逐字翻译；光板上的图根据字幕里的指代复原，可能与画面有出入；版权归 IBM）
+        </div>
+    </header>
+    <section>
+        <h2>这一期讲什么</h2>
+        <p>偏工程实操的一期。开场是一个运维场景：1 个用户时首 token 很快，10 个用户延迟上升，100 个用户显存飙升、吞吐崩掉。主讲说问题多半出在推理时的显存使用方式，然后讲 vLLM 里的两项技术和几个可以直接调的参数。</p>
+        <ol>
+            <li><a href="#t01">开场：用户一多就卡</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=0s" target="_blank">0:00</a></li>
+            <li><a href="#t02">推理的两个阶段：预填充和解码</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=66s" target="_blank">1:06</a></li>
+            <li><a href="#t03">KV 缓存：用显存换计算</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=164s" target="_blank">2:44</a></li>
+            <li><a href="#t04">传统做法浪费多少显存</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=247s" target="_blank">4:07</a></li>
+            <li><a href="#t05">三种浪费</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=363s" target="_blank">6:03</a></li>
+            <li><a href="#t06">分页注意力：像操作系统管内存</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=398s" target="_blank">6:38</a></li>
+            <li><a href="#t07">可以直接调的参数</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=470s" target="_blank">7:50</a></li>
+        </ol>
+    </section>
+    <section id="t01">
+        <h2>开场：用户一多就卡</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=0s" target="_blank">0:00</a></p>
+        <p>1 个用户首 token 很快；10 个用户延迟开始爬升；100 个用户时 GPU 显存飙升、吞吐量下跌，每个周期都在烧钱。罪魁多半不是模型，而是推理时模型如何存取一个个 token 累积起来的上下文。</p>
+        <p>这一期讲两个来自开源推理引擎 vLLM 的机制：KV 缓存和分页注意力（PagedAttention），以及怎么配置它们，从已有的 GPU 里榨出更多吞吐。</p>
+    </section>
+    <section id="t02">
+        <h2>推理的两个阶段：预填充和解码</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=66s" target="_blank">1:06</a></p>
+        <p>用过 LLM API 的人都见过：发一个长提示，先等一会儿，然后 token 突然快速流出来。等的那段是<b>预填充</b>（prefill）：模型把输入过一遍所有 Transformer 层，建立对你所说内容的表示，然后才能输出第一个 token。这一阶段受算力限制。</p>
+        <p>之后是<b>解码</b>（decode）：每生成一个 token，都要回到显存里取这个请求的上下文。这一阶段受显存限制，用的就是 KV 缓存。显存碎片化、满了、或者需要重算，延迟就会被用户感觉到。</p>
+    </section>
+    <section id="t03">
+        <h2>KV 缓存：用显存换计算</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=164s" target="_blank">2:44</a></p>
+        <p>Transformer 生成新 token 时，每一层要为参与注意力的 token 算三样东西：query、key、value。query 是当前 token 在问“什么和我相关”，key 和 value 回答这个问题。</p>
+        <p>自回归生成一次只出一个 token，但每一步都要对之前所有 token 重做注意力。没有缓存的话，生成第 1000 个 token 时要把前面 999 个 token 的 key 和 value 全部重算一遍。KV 缓存把之前各步的 key 和 value 矩阵存起来，新 token 只算自己的那份，再对缓存的历史做注意力。这是用显存换计算，对长序列很划算。显存成了 LLM 服务的真正瓶颈。</p>
+    </section>
+    <section id="t04">
+        <h2>传统做法浪费多少显存</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=247s" target="_blank">4:07</a></p>
+        <p>一个 130 亿参数的模型（如 Llama 13B），光权重就占约 26GB，在一张 40GB 的 A100 上已经用掉 65%，剩下 35% 要给所有活跃请求的 KV 缓存。</p>
+        <p>传统系统按最大输出长度给每个请求预留一整块连续显存。最大上下文 2048 token，而普通用户发 200 个、收 300 个，每个请求就有约 1500 个 token 的预留空着。研究显示，这 35% 里有 60% 到 80% 被浪费。</p>
+    </section>
+    <section id="t05">
+        <h2>三种浪费</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=363s" target="_blank">6:03</a></p>
+        <ul>
+            <li><b>内部碎片</b>：像给一位客人包下整层酒店，用不完的房间别人也不能住。</li>
+            <li><b>外部碎片</b>：长短不一的请求在显存里留下空隙，新请求要 500 token，总量够，但找不到一块足够大的连续区域。</li>
+            <li><b>重复存储</b>：系统提示在每个并发请求里各存一份。</li>
+        </ul>
+    </section>
+    <section id="t06">
+        <h2>分页注意力：像操作系统管内存</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=398s" target="_blank">6:38</a></p>
+        <p>分页注意力借用了操作系统管理内存的办法：虚拟内存分页。KV 缓存不再是一整块，而是切成固定大小的小页，默认每页 16 个 token。页可以放在显存的任何位置，不必连续，按需分配。</p>
+        <p>一张轻量的块表把模型看到的“逻辑页地址”映射到显存里的“物理页地址”。权重仍占 65%，但剩下 35% 能被充分利用。</p>
+    </section>
+    <section id="t07">
+        <h2>可以直接调的参数</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=470s" target="_blank">7:50</a></p>
+        <ol>
+            <li><b>GPU 显存利用率</b>：决定剩余显存给 KV 缓存的比例，默认 0.9。负载稳定可以提到 0.95，塞进更多并发；突发负载下出现 OOM 就降到 0.8。改之前先用开源的 GuideLLM 做基准测试。</li>
+            <li><b>前缀缓存</b>：分页注意力按 token 序列给每个 KV 块算哈希，共享同一系统提示的请求指向同一块物理显存，只算一次、存一次。在 RAG、多轮对话、编码智能体里，命中率 75%—95% 很常见，首 token 时间大幅下降，因为共享的预填充直接跳过。</li>
+            <li><b>分块预填充</b>：默认 vLLM 会先把预填充跑完再继续解码，长提示一来，正在流式输出的 token 就会卡顿。分块预填充先安排解码请求，再用剩余算力处理预填充的分块。生产部署中见过 50% 的吞吐提升，可同时把 max-num-batched-tokens 调到 2048 以上。</li>
+            <li><b>附加：投机解码</b>：解码时 GPU 在两次读显存之间有空闲算力。用一个小草稿模型先猜一串 token，大模型一次前向就验证，对的直接用，错的改正。输出质量在数学上和只用大模型完全一样。并发很高时收益变小，因为批处理已经让 GPU 很忙，适合更看重交互延迟的场景。vLLM 还自带一个零成本的 n-gram 投机器，适合结构化或重复性的输出。</li>
+        </ol>
+    </section>
+    <section id="board">
+        <h2>光板上画了什么</h2>
+        <div class="board">
+        <p>上方画一条随用户数（1 → 10 → 100）上升的延迟曲线。中间画两段：Prefill（compute-bound）和 Decode（memory-bound）。然后画 Q、K、V 三个方块，K、V 存进一个标着 cache 的抽屉。下半部分画两条显存条：上一条是 65% 权重 + 35% 里一大块一大块的连续预留，空着的部分打阴影；下一条是同样的 65% 权重，35% 被切成很多 16 token 的小页，散落在各处，旁边一张 block table 把逻辑页映射到物理页。右侧列出四个调参项。</p>
+        </div>
+    </section>
+    <section id="how">
+        <h2>怎么讲的</h2>
+        <ul>
+            <li><b>从生产事故开场</b>：1 / 10 / 100 个用户三个数字，运维工程师立刻有代入感。</li>
+            <li><b>先承诺收获</b>：“看完你会知道它们怎么工作、为什么有效、怎么配置。”</li>
+            <li><b>先建两个阶段的框架</b>：预填充受算力限制、解码受显存限制，后面的技术都挂在这个框架上。</li>
+            <li><b>算显存账</b>：26GB 权重占 40GB 卡的 65%，2048 预留只用 500，60%—80% 浪费，痛点用数字说出来。</li>
+            <li><b>类比操作系统</b>：酒店包层比喻内部碎片，虚拟内存分页比喻分页注意力，对有 CS 基础的观众非常省力。</li>
+            <li><b>落到可操作的参数</b>：最后给出具体参数名、默认值和建议值，这在频道里比较少见，偏向实操。</li>
+        </ul>
+    </section>
+    <section id="quotes">
+        <h2>原话摘录</h2>
+        <ul>
+            <li>“Your model is most likely not the culprit here”（<a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=22s" target="_blank">0:22</a>）</li>
+            <li>“KV cache is a memory for compute trade-off”（<a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=233s" target="_blank">3:53</a>）</li>
+            <li>“like reserving an entire hotel floor for a single guest”（<a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=365s" target="_blank">6:05</a>）</li>
+        </ul>
+    </section>
+    <footer class="document-footer">
+        <p>IBM Technology · How KV Cache Speeds Up LLMs for Faster AI Models on GPUs · Notes curated by Joyce</p>
+    </footer>
+</article>
+</body>
+</html>
