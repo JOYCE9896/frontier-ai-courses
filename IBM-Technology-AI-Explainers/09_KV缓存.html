@@ -3,14 +3,18 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>KV 缓存与分页注意力 | IBM Technology AI 科普短视频笔记</title>
+    <title>KV缓存 | IBM Technology AI 科普短视频笔记</title>
     <link rel="stylesheet" href="../11-768-AI-Agents/tufte.css?v=2">
     <style>
         table { border-collapse: collapse; width: 100%; font-size: 0.9em; margin: 1em 0; }
         th, td { border-bottom: 1px solid #ccc; padding: 0.35em 0.5em; text-align: left; vertical-align: top; }
         p.ts { font-size: 0.85em; color: #777; margin-top: -0.6em; }
         .board { background: #f6f6f2; border-left: 3px solid #999; padding: 0.6em 1em; }
-        .board p { text-align: left; }
+        .words { background: #f6f6f2; border-left: 3px solid #999; padding: 0.6em 1em; }
+        .words dt { font-weight: bold; margin-top: 0.5em; }
+        .words dd { margin: 0.1em 0 0 0; }
+        p.eg { background: #f6f6f2; padding: 0.5em 0.9em; border-left: 3px solid #bbb; }
+        article p { text-align: left; }
     </style>
 </head>
 <body>
@@ -21,98 +25,183 @@
 </nav>
 <article>
     <header>
-        <h1>09 · KV 缓存与分页注意力</h1>
-        <p class="subtitle">用户一多 GPU 显存就爆，往往不是模型的错，而是推理时显存怎么用；预填充和解码两个阶段，KV 缓存省掉重复计算，vLLM 的分页注意力减少显存浪费，外加四个可调的部署参数</p>
+        <h1>09 · KV缓存</h1>
+        <p class="subtitle">大模型同时服务很多人时会变慢、变贵，问题往往不在模型本身，而在显存没用好。KV 缓存和分页注意力就是解决这个问题的两个办法。</p>
         <div class="author-meta">
             主讲：Legare Kerrison（IBM / Red Hat，AI 开发者倡导） · 发布日期：2026 年 6 月 30 日 · 时长：11:15 · 播放：28.0 万（2026-12-17） · 整理：Joyce（<a href="https://github.com/JOYCE9896" target="_blank">@JOYCE9896</a>）<br>
-            资料来源：IBM Technology YouTube 公开视频 <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg" target="_blank">How KV Cache Speeds Up LLMs for Faster AI Models on GPUs</a>（本文依据视频字幕整理，中文转述和讲解，不是逐字翻译；光板上的图根据字幕里的指代复原，可能与画面有出入；版权归 IBM）
+            资料来源：IBM Technology YouTube 公开视频 <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg" target="_blank">How KV Cache Speeds Up LLMs for Faster AI Models on GPUs</a>（本文依据视频字幕整理，中文转述和讲解，不是逐字翻译；版权归 IBM）
         </div>
     </header>
     <section>
         <h2>这一期讲什么</h2>
-        <p>偏工程实操的一期。开场是一个运维场景：1 个用户时首 token 很快，10 个用户延迟上升，100 个用户显存飙升、吞吐崩掉。主讲说问题多半出在推理时的显存使用方式，然后讲 vLLM 里的两项技术和几个可以直接调的参数。</p>
+        <p>这期比较偏技术，讲的是“大模型在服务器上怎么跑得又快又省”。不过思路其实不难懂。</p>
+        <p>主讲人 Legare Kerrison 开头描述了一个常见的场景：</p>
+        <ul>
+            <li>你在服务器上部署了一个大模型。只有 1 个人用的时候，回复的第一个字出来得飞快。</li>
+            <li>有 10 个人同时用，开始感觉变慢了。</li>
+            <li>到了 100 个人，显卡的显存一下子被占满，每秒能处理的量大幅下降，每一点算力都在白白浪费钱。</li>
+        </ul>
+        <p>她说，问题多半不出在模型本身，而出在模型运行时显存是怎么用的——具体来说，是模型一个字一个字往下写的时候，怎么存放和取回它已经积累起来的上下文。</p>
+        <p>这期讲两个技术：KV 缓存和分页注意力。它们都来自一个开源的推理引擎 vLLM。最后她还给了几个实际部署时可以调的设置。</p>
         <ol>
-            <li><a href="#t01">开场：用户一多就卡</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=0s" target="_blank">0:00</a></li>
-            <li><a href="#t02">推理的两个阶段：预填充和解码</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=66s" target="_blank">1:06</a></li>
-            <li><a href="#t03">KV 缓存：用显存换计算</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=164s" target="_blank">2:44</a></li>
-            <li><a href="#t04">传统做法浪费多少显存</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=247s" target="_blank">4:07</a></li>
+            <li><a href="#t01">两个阶段：先“读题”，再“写答案”</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=66s" target="_blank">1:06</a></li>
+            <li><a href="#t02">为什么需要 KV 缓存</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=164s" target="_blank">2:44</a></li>
+            <li><a href="#t03">KV 缓存怎么做</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=233s" target="_blank">3:53</a></li>
+            <li><a href="#t04">显存是怎么被浪费的</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=267s" target="_blank">4:27</a></li>
             <li><a href="#t05">三种浪费</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=363s" target="_blank">6:03</a></li>
-            <li><a href="#t06">分页注意力：像操作系统管内存</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=398s" target="_blank">6:38</a></li>
-            <li><a href="#t07">可以直接调的参数</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=470s" target="_blank">7:50</a></li>
+            <li><a href="#t06">分页注意力：像电脑管内存那样管显存</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=398s" target="_blank">6:38</a></li>
+            <li><a href="#t07">可以调的设置一：显存利用率</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=470s" target="_blank">7:50</a></li>
+            <li><a href="#t08">可以调的设置二：前缀缓存</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=504s" target="_blank">8:24</a></li>
+            <li><a href="#t09">可以调的设置三：分块预填充</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=542s" target="_blank">9:02</a></li>
+            <li><a href="#t10">附加：推测解码</a> · <a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=577s" target="_blank">9:37</a></li>
         </ol>
     </section>
+    <section id="words">
+        <h2>本篇用到的词</h2>
+        <dl class="words">
+            <dt>推理</dt><dd>模型训练好之后，真正拿来回答问题的过程。</dd>
+            <dt>Token（词元）</dt><dd>模型处理文字的最小单位，大致相当于一个词或半个词。</dd>
+            <dt>首字延迟</dt><dd>从你发出问题，到模型吐出第一个字，中间等了多久。</dd>
+            <dt>吞吐量</dt><dd>单位时间里能处理多少请求、生成多少字。</dd>
+            <dt>GPU 显存（VRAM）</dt><dd>显卡自带的内存。模型和运行时的中间数据都要放在这里。容量有限，而且很贵。</dd>
+            <dt>预填充（Prefill）</dt><dd>模型读你输入的整段话、把它“消化”掉的阶段。这个阶段主要卡在计算上。</dd>
+            <dt>解码（Decode）</dt><dd>模型一个字一个字往外写回答的阶段。这个阶段主要卡在读写显存上。</dd>
+            <dt>Query、Key、Value</dt><dd>注意力机制里，每个词都会算出这三样东西。Query 像是“我在找什么”，Key 像是“我这里有什么”，Value 是“我具体的内容”。</dd>
+            <dt>KV 缓存</dt><dd>把之前每个词算好的 Key 和 Value 存起来，后面直接拿来用，不用每次重算。</dd>
+            <dt>自回归</dt><dd>一个字一个字地往下写，每写一个新字都要参考前面所有的字。</dd>
+            <dt>内存碎片</dt><dd>内存被切得七零八落，总量够，但凑不出一整块连续的空间。</dd>
+            <dt>分页注意力（PagedAttention）</dt><dd>把 KV 缓存切成很多固定大小的小块，哪里有空放哪里，用一张表记录位置。</dd>
+            <dt>vLLM</dt><dd>一个开源的大模型推理引擎，就是专门负责“让模型在服务器上跑起来”的软件。</dd>
+            <dt>OOM</dt><dd>Out of Memory，内存不够用、程序崩溃。</dd>
+            <dt>推测解码</dt><dd>先让一个小模型快速猜几个字，再让大模型一次性检查对不对。</dd>
+        </dl>
+    </section>
     <section id="t01">
-        <h2>开场：用户一多就卡</h2>
-        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=0s" target="_blank">0:00</a></p>
-        <p>1 个用户首 token 很快；10 个用户延迟开始爬升；100 个用户时 GPU 显存飙升、吞吐量下跌，每个周期都在烧钱。罪魁多半不是模型，而是推理时模型如何存取一个个 token 累积起来的上下文。</p>
-        <p>这一期讲两个来自开源推理引擎 vLLM 的机制：KV 缓存和分页注意力（PagedAttention），以及怎么配置它们，从已有的 GPU 里榨出更多吞吐。</p>
+        <h2>两个阶段：先“读题”，再“写答案”</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=66s" target="_blank">1:06</a></p>
+        <p>如果你用过大模型的接口，可能注意到过这样的现象：你提交了一段很长的问题，要先等一会儿，然后回答突然就一个字一个字飞快地冒出来了。</p>
+        <p>前面等的那一会儿，是模型在处理你的问题。这叫“预填充”阶段。</p>
+        <p>大模型的推理分两个阶段：</p>
+        <ol>
+            <li>预填充：模型要把你输入的每个字，都送进 Transformer 的每一层，在里面建立一个对你所说内容的数学表示。这一步做完之前，它一个字都写不出来。这个阶段主要消耗的是计算能力。</li>
+            <li>解码：模型开始一个字一个字往外写。每写一个新字，系统都要回到显存里，把之前积累的上下文取出来。这个阶段主要卡在显存的读写上，用到的就是 KV 缓存。</li>
+        </ol>
+        <p class="eg">举个例子：就像考试，先花时间把题目读一遍、理解清楚（预填充），然后才开始一个字一个字地写答案（解码）。写的时候还得不停回头看题目。</p>
+        <p>现在想象一下 100 个用户同时在用：每个请求都有自己不断变长的上下文，每写一个字都要去显存里取。如果显存很零碎、已经满了，或者有东西要重新计算，用户就会明显感觉到慢。</p>
     </section>
     <section id="t02">
-        <h2>推理的两个阶段：预填充和解码</h2>
-        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=66s" target="_blank">1:06</a></p>
-        <p>用过 LLM API 的人都见过：发一个长提示，先等一会儿，然后 token 突然快速流出来。等的那段是<b>预填充</b>（prefill）：模型把输入过一遍所有 Transformer 层，建立对你所说内容的表示，然后才能输出第一个 token。这一阶段受算力限制。</p>
-        <p>之后是<b>解码</b>（decode）：每生成一个 token，都要回到显存里取这个请求的上下文。这一阶段受显存限制，用的就是 KV 缓存。显存碎片化、满了、或者需要重算，延迟就会被用户感觉到。</p>
+        <h2>为什么需要 KV 缓存</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=164s" target="_blank">2:44</a></p>
+        <p>Transformer 生成一个新字的时候，每一层都会给它要“注意”的每个字算三样东西：Query（查询）、Key（键）、Value（值）。</p>
+        <ul>
+            <li>Query 是当前这个字在问：“哪些内容和我有关？”</li>
+            <li>Key 和 Value 是前面那些字在回答这个问题。</li>
+        </ul>
+        <p class="eg">打个比方：Query 像你去图书馆时手里的“我想找什么书”；Key 像每本书书脊上的标签；Value 像书里的具体内容。你拿着需求去对标签，对上了就读那本书的内容。</p>
+        <p>问题在于，大模型是一个字一个字往下写的。每写一个新字，都要重新对前面所有的字做一遍注意力计算。</p>
+        <p>如果没有缓存，生成一个 1000 字的回答时，写到第 1000 个字，就得把前面 999 个字的 Key 和 Value 全部重新算一遍。写第 999 个字时，又要把前 998 个重算一遍。非常浪费。</p>
     </section>
     <section id="t03">
-        <h2>KV 缓存：用显存换计算</h2>
-        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=164s" target="_blank">2:44</a></p>
-        <p>Transformer 生成新 token 时，每一层要为参与注意力的 token 算三样东西：query、key、value。query 是当前 token 在问“什么和我相关”，key 和 value 回答这个问题。</p>
-        <p>自回归生成一次只出一个 token，但每一步都要对之前所有 token 重做注意力。没有缓存的话，生成第 1000 个 token 时要把前面 999 个 token 的 key 和 value 全部重算一遍。KV 缓存把之前各步的 key 和 value 矩阵存起来，新 token 只算自己的那份，再对缓存的历史做注意力。这是用显存换计算，对长序列很划算。显存成了 LLM 服务的真正瓶颈。</p>
+        <h2>KV 缓存怎么做</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=233s" target="_blank">3:53</a></p>
+        <p>KV 缓存的做法很简单：把前面每一步算好的 Key 和 Value 存起来，不要重算已经知道的东西。</p>
+        <p>这样每写一个新字，只需要算这个新字自己的 Query、Key、Value，然后拿它去和缓存里存着的历史 Key、Value 做注意力计算就行了。</p>
+        <p>这是一种“用内存换计算”的做法：多占一点显存，省下大量重复计算。事实证明，对于长文本来说，这笔交易非常划算。</p>
+        <p>不过这样一来，显存就成了大模型服务真正的瓶颈。</p>
     </section>
     <section id="t04">
-        <h2>传统做法浪费多少显存</h2>
-        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=247s" target="_blank">4:07</a></p>
-        <p>一个 130 亿参数的模型（如 Llama 13B），光权重就占约 26GB，在一张 40GB 的 A100 上已经用掉 65%，剩下 35% 要给所有活跃请求的 KV 缓存。</p>
-        <p>传统系统按最大输出长度给每个请求预留一整块连续显存。最大上下文 2048 token，而普通用户发 200 个、收 300 个，每个请求就有约 1500 个 token 的预留空着。研究显示，这 35% 里有 60% 到 80% 被浪费。</p>
+        <h2>显存是怎么被浪费的</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=267s" target="_blank">4:27</a></p>
+        <p>Legare 用一个具体的例子算了一下显存是怎么分配的：</p>
+        <p class="eg">一个 130 亿参数的模型，比如 Llama 13B，光是模型权重就要占大约 26 GB 显存。放在一块 40 GB 的 A100 显卡上，就已经用掉了 65%。</p>
+        <p class="eg">这还是在任何一个用户发来请求之前。</p>
+        <p class="eg">剩下的 35%，要拿来给所有正在进行的请求存 KV 缓存。</p>
+        <p>传统的系统在这里就开始出问题了。它们会给每个请求预先划出一整块连续的显存，大小按“这个请求最长可能有多长”来算。</p>
+        <p class="eg">比如最长上下文设成 2048 个 Token。但一般用户只发 200 个 Token，拿回 300 个 Token。那么每个请求就有大约 1500 个 Token 的显存被预留着，却一直空着没用。</p>
+        <p>研究显示，传统系统会把这 35% 的 KV 缓存显存浪费掉 60% 到 80%，真正用上的只有一小部分。</p>
     </section>
     <section id="t05">
         <h2>三种浪费</h2>
         <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=363s" target="_blank">6:03</a></p>
-        <ul>
-            <li><b>内部碎片</b>：像给一位客人包下整层酒店，用不完的房间别人也不能住。</li>
-            <li><b>外部碎片</b>：长短不一的请求在显存里留下空隙，新请求要 500 token，总量够，但找不到一块足够大的连续区域。</li>
-            <li><b>重复存储</b>：系统提示在每个并发请求里各存一份。</li>
-        </ul>
+        <p>Legare 打了个比方：传统系统给每个请求划一整块连续的显存，就像给一位客人包下酒店的一整层楼。</p>
+        <p>具体有三种浪费：</p>
+        <ol>
+            <li>内部碎片：最长允许 2048 个 Token，就预留 2048 个的空间。哪怕用户只用了 200 个，剩下的也全浪费了，别人还不能用。</li>
+            <li>外部碎片：不同长度的请求来来去去，在显存里留下很多大大小小的空隙。一个新请求需要 500 个 Token 的空间，显存总量明明够，但找不到一整块连续够大的地方，还是放不进去。</li>
+            <li>重复存储：很多请求都用同一段系统提示词，但系统给每个请求都单独存一份，重复占地方。</li>
+        </ol>
+        <p class="eg">举个例子：外部碎片就像停车场，零零散散空着很多半个车位，加起来能停十辆车，但就是找不到一个完整的车位停进去一辆大巴。</p>
     </section>
     <section id="t06">
-        <h2>分页注意力：像操作系统管内存</h2>
+        <h2>分页注意力：像电脑管内存那样管显存</h2>
         <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=398s" target="_blank">6:38</a></p>
-        <p>分页注意力借用了操作系统管理内存的办法：虚拟内存分页。KV 缓存不再是一整块，而是切成固定大小的小页，默认每页 16 个 token。页可以放在显存的任何位置，不必连续，按需分配。</p>
-        <p>一张轻量的块表把模型看到的“逻辑页地址”映射到显存里的“物理页地址”。权重仍占 65%，但剩下 35% 能被充分利用。</p>
+        <p>分页注意力把这些问题都解决了。它借用的是电脑操作系统管理内存的老办法：“虚拟内存分页”。</p>
+        <p>做法是：</p>
+        <ol>
+            <li>不再给每个请求划一整块连续的显存，而是把 KV 缓存切成很多固定大小的小“页”，默认每页存 16 个 Token。</li>
+            <li>这些页可以放在显存里的任何地方，不需要挨在一起。用到的时候才分配，不提前占。</li>
+            <li>用一张很轻量的“页表”记录对应关系：模型以为的位置（逻辑地址）对应显存里实际存放的位置（物理地址）。</li>
+        </ol>
+        <p>这样，权重依然占 65%，但剩下 35% 的显存能被塞得满满当当，不再有大片空着的预留空间。</p>
+        <p class="eg">打个比方：以前是给每位客人包一整层楼；现在是按需开房间，一个人住一间，住满了再开下一间，房间号不连着也没关系，前台有一张表记着谁住在哪几间。</p>
     </section>
     <section id="t07">
-        <h2>可以直接调的参数</h2>
+        <h2>可以调的设置一：显存利用率</h2>
         <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=470s" target="_blank">7:50</a></p>
-        <ol>
-            <li><b>GPU 显存利用率</b>：决定剩余显存给 KV 缓存的比例，默认 0.9。负载稳定可以提到 0.95，塞进更多并发；突发负载下出现 OOM 就降到 0.8。改之前先用开源的 GuideLLM 做基准测试。</li>
-            <li><b>前缀缓存</b>：分页注意力按 token 序列给每个 KV 块算哈希，共享同一系统提示的请求指向同一块物理显存，只算一次、存一次。在 RAG、多轮对话、编码智能体里，命中率 75%—95% 很常见，首 token 时间大幅下降，因为共享的预填充直接跳过。</li>
-            <li><b>分块预填充</b>：默认 vLLM 会先把预填充跑完再继续解码，长提示一来，正在流式输出的 token 就会卡顿。分块预填充先安排解码请求，再用剩余算力处理预填充的分块。生产部署中见过 50% 的吞吐提升，可同时把 max-num-batched-tokens 调到 2048 以上。</li>
-            <li><b>附加：投机解码</b>：解码时 GPU 在两次读显存之间有空闲算力。用一个小草稿模型先猜一串 token，大模型一次前向就验证，对的直接用，错的改正。输出质量在数学上和只用大模型完全一样。并发很高时收益变小，因为批处理已经让 GPU 很忙，适合更看重交互延迟的场景。vLLM 还自带一个零成本的 n-gram 投机器，适合结构化或重复性的输出。</li>
-        </ol>
-    </section>
-    <section id="board">
-        <h2>光板上画了什么</h2>
-        <div class="board">
-        <p>上方画一条随用户数（1 → 10 → 100）上升的延迟曲线。中间画两段：Prefill（compute-bound）和 Decode（memory-bound）。然后画 Q、K、V 三个方块，K、V 存进一个标着 cache 的抽屉。下半部分画两条显存条：上一条是 65% 权重 + 35% 里一大块一大块的连续预留，空着的部分打阴影；下一条是同样的 65% 权重，35% 被切成很多 16 token 的小页，散落在各处，旁边一张 block table 把逻辑页映射到物理页。右侧列出四个调参项。</p>
-        </div>
-    </section>
-    <section id="how">
-        <h2>怎么讲的</h2>
+        <p>最后，Legare 给了几个部署时可以调的设置，能让你在现有显卡上榨出更多性能。</p>
+        <p>第一个：GPU 显存利用率。它控制剩余显存里有多大比例分给 KV 缓存。</p>
         <ul>
-            <li><b>从生产事故开场</b>：1 / 10 / 100 个用户三个数字，运维工程师立刻有代入感。</li>
-            <li><b>先承诺收获</b>：“看完你会知道它们怎么工作、为什么有效、怎么配置。”</li>
-            <li><b>先建两个阶段的框架</b>：预填充受算力限制、解码受显存限制，后面的技术都挂在这个框架上。</li>
-            <li><b>算显存账</b>：26GB 权重占 40GB 卡的 65%，2048 预留只用 500，60%—80% 浪费，痛点用数字说出来。</li>
-            <li><b>类比操作系统</b>：酒店包层比喻内部碎片，虚拟内存分页比喻分页注意力，对有 CS 基础的观众非常省力。</li>
-            <li><b>落到可操作的参数</b>：最后给出具体参数名、默认值和建议值，这在频道里比较少见，偏向实操。</li>
+            <li>默认值是 0.9。</li>
+            <li>如果请求量比较平稳，可以调到 0.95，这样能同时塞下更多请求。</li>
+            <li>如果请求突然暴涨时出现 OOM（显存不够、程序崩了），就调低到 0.8。</li>
+            <li>正式改之前，最好先针对你的模型测一测。她推荐用 vLLM 项目里的开源测试工具 GuideLLM。</li>
+        </ul>
+    </section>
+    <section id="t08">
+        <h2>可以调的设置二：前缀缓存</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=504s" target="_blank">8:24</a></p>
+        <p>第二个：打开前缀缓存。</p>
+        <p>分页注意力会给每一页 KV 缓存按它里面的内容算一个“指纹”。如果好几个请求开头都是同一段系统提示词，它们会指向显存里同一份数据，vLLM 只算一次、只存一次。</p>
+        <p>在 RAG 系统、多轮对话、编程助手这类场景里，前面的内容经常是重复的，缓存命中率达到 75% 到 95% 很常见。命中了就可以完全跳过那部分预填充，首字延迟会大幅下降。</p>
+        <p class="eg">举个例子：一百个人问同一个客服机器人，每个人的对话前面都有同一段几千字的“客服守则”。开了前缀缓存，这段守则只需要读一遍、存一份，大家共用。</p>
+    </section>
+    <section id="t09">
+        <h2>可以调的设置三：分块预填充</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=542s" target="_blank">9:02</a></p>
+        <p>第三个：打开分块预填充。适合追求高吞吐量的场景。</p>
+        <p>默认情况下，vLLM 会先把一个预填充完整跑完，再回头继续解码。这样一来，如果突然来了一个超长的问题，其他用户正在流式输出的回答就会卡一下。</p>
+        <p>分块预填充的做法是：每一轮先处理正在解码的请求，剩下的算力再拿去处理预填充，而且预填充被切成小块分批做，不会一口气占满。</p>
+        <p>有实际部署看到吞吐量提升了 50%。她建议同时把“每批最多处理的 Token 数”设到 2048 以上。</p>
+        <p class="eg">打个比方：餐厅后厨，以前来了一桌大单就停下所有小单先做大单，其他桌都在等；现在是每一轮先把正在上菜的小单出了，剩下的灶台再一点点做大单。</p>
+    </section>
+    <section id="t10">
+        <h2>附加：推测解码</h2>
+        <p class="ts"><a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=577s" target="_blank">9:37</a></p>
+        <p>最后一个附加功能，适合对延迟特别敏感的场景：推测解码。</p>
+        <p>在解码阶段，GPU 等着读显存的间隙里，计算能力其实是闲着的。推测解码就利用这个空闲：</p>
+        <ol>
+            <li>让一个小的“草稿模型”先快速猜出接下来几个字。</li>
+            <li>再让大模型一次性检查这几个字。</li>
+            <li>猜对的直接用，猜错的改掉。</li>
+        </ol>
+        <p>输出的质量在数学上和只用大模型完全一样，只是更快。</p>
+        <p>不过，如果同时在处理的请求非常多，GPU 本来就已经很忙了，这个方法的收益就会变小。所以它适合“单个用户等得急”的交互场景，而不是追求总处理量的场景。</p>
+        <p>vLLM 还自带一个不需要额外模型的“n-gram 推测器”，适合输出格式固定或者重复内容多的任务。</p>
+    </section>
+    <section id="recap">
+        <h2>记住这几点</h2>
+        <ul>
+            <li>大模型推理分两步：预填充（读题，卡在计算上）和解码（一个字一个字写，卡在读显存上）。</li>
+            <li>KV 缓存把前面算过的 Key 和 Value 存起来，不用每写一个字都重算一遍，用显存换速度。</li>
+            <li>传统做法给每个请求预留一大块连续显存，浪费可达 60% 到 80%。</li>
+            <li>分页注意力把缓存切成 16 个 Token 一页，哪里有空放哪里，用页表记位置，几乎不浪费。</li>
+            <li>部署时可调：显存利用率（默认 0.9）、前缀缓存（共享相同的开头）、分块预填充（不让长问题卡住别人）、推测解码（小模型先猜、大模型检查）。</li>
         </ul>
     </section>
     <section id="quotes">
         <h2>原话摘录</h2>
         <ul>
-            <li>“Your model is most likely not the culprit here”（<a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=22s" target="_blank">0:22</a>）</li>
-            <li>“KV cache is a memory for compute trade-off”（<a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=233s" target="_blank">3:53</a>）</li>
-            <li>“like reserving an entire hotel floor for a single guest”（<a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=365s" target="_blank">6:05</a>）</li>
+            <li>“Your model is most likely not the culprit here, but rather how your memory is being used during inference.”（<a href="https://www.youtube.com/watch?v=o0gkdZBtwEg&t=0s" target="_blank">0:00</a>）</li>
         </ul>
     </section>
     <footer class="document-footer">
