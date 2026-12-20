@@ -4,6 +4,12 @@
 
 从谁介绍第一位客户，到一线怎么试、财务怎么买、负责人怎么签收。手册适合个人顾问和小团队。下载本目录的 index.html 即可离线阅读及试算。原始视频、音轨和整本 PDF 未随仓库发布。
 
+## 案例 28 延伸练习
+
+[徐爽护肤品项目逐步推演](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/guide.html) · [栖白内容工作台演示](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/) · [模拟报价单](skincare/quote.pdf)
+
+签前样品以虚构产品和数据演示。网页使用本地模板，支持修改开头与分镜、保存封面、交接签核、导出拍摄单与模拟复盘，不会调用外部模型或平台。逐时安排、金额明细和技术实现是教学推演。
+
 ## 建议先看
 
 1. [朋友引荐后，如何用一次演示谈下三万多元](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/#first)
