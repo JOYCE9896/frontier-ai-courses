@@ -55,6 +55,7 @@ Stanford、CMU、Harvard、MIT、Berkeley 和 ETH Zürich 2025-2026 学年 AI �
 | [Stanford CME296](https://joyce9896.github.io/frontier-ai-courses/CME296-Diffusion-and-Large-Vision-Models/) | 扩散模型与视觉生成 |
 | [Andrej Karpathy YouTube](https://joyce9896.github.io/frontier-ai-courses/Andrej-Karpathy-YouTube/) | Karpathy 全部 17 条视频，每条一篇：micrograd、makemore、从零构建 GPT、分词器、复现 GPT-2、LLM 原理与日常用法，外加一篇讲法拆解 |
 | [吴恩达 Agentic AI](https://joyce9896.github.io/frontier-ai-courses/Andrew-Ng-Agentic-AI/) | DeepLearning.AI 的 Agent 构建课，5 个模块 31 节视频：反思、工具使用与 MCP、评测与错误分析、规划、多 Agent 协作 |
+| [企业 AI 落地研究手册](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/) | 从第一单到客户验收。38 个独立案例、4 组服务商、8 条视频的 92 个时间点，附调研底稿、试点设计与报价试算 |
 | [AI Engineer 大会直播](https://joyce9896.github.io/frontier-ai-courses/AI-Engineer-Livestreams/) | AI Engineer 大会 YouTube 全部 40 条直播（2023–2026），39 篇、683 节演讲笔记，每节附直播时间点链接：RAG、Agent、MCP、评测、编程 Agent、Harness 工程 |
 | [Dwarkesh Podcast](https://joyce9896.github.io/frontier-ai-courses/Dwarkesh-Podcast/) | 2025-09 到 2026-11 最好的 21 期 AI 访谈加一篇短文合集，22 篇、211 节：Karpathy、Ilya、Sutton、Dario、Satya、黄仁勋、Musk、Dylan Patel、Reiner Pope、递归自我改进讨论 |
 | [Lauren Tan](https://joyce9896.github.io/frontier-ai-courses/Lauren-Tan-Grok-Bot/) | Grok Bot 工程负责人“土豆姐”2026 年 9–12 月的 4 期访谈和演讲，45 节：团队在用的 Bot、一个月 11,000 个 PR 怎样守住质量、AI 同事的身份和权限 |
