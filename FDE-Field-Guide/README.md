@@ -10,6 +10,8 @@
 
 签前样品以虚构产品和数据演示。网页使用本地模板，支持修改开头与分镜、保存封面、交接签核、导出拍摄单与模拟复盘，不会调用外部模型或平台。逐时安排、金额明细和技术实现是教学推演。
 
+[从 83 条视频到一张拍摄单](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/lab/) · [研究底稿与复算程序](skincare/lab/)　核对徐爽原案数字，另以薇诺娜小红书公开卡片与 Glow Recipe 短视频实操，含两轮本地模型审稿记录。
+
 ## 建议先看
 
 1. [朋友引荐后，如何用一次演示谈下三万多元](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/#first)
