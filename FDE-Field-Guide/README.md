@@ -4,13 +4,15 @@
 
 从谁介绍第一位客户，到一线怎么试、财务怎么买、负责人怎么签收。手册适合个人顾问和小团队。下载本目录的 index.html 即可离线阅读及试算。原始视频、音轨和整本 PDF 未随仓库发布。
 
-## 案例 28 延伸练习
+## 案例 28　徐爽为护肤品公司做的小红书写稿软件
+
+[从一条面部护肤油视频看懂这个项目](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/lab/)　软件列出台词和拍摄安排，三人团队负责把视频拍出来、剪好并发布。
 
 [徐爽护肤品项目逐步推演](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/guide.html) · [栖白内容工作台演示](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/) · [模拟报价单](skincare/quote.pdf)
 
 签前样品以虚构产品和数据演示。网页使用本地模板，支持修改开头与分镜、保存封面、交接签核、导出拍摄单与模拟复盘，不会调用外部模型或平台。逐时安排、金额明细和技术实现是教学推演。
 
-[从 83 条视频到一张拍摄单](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/lab/) · [研究底稿与复算程序](skincare/lab/)　核对徐爽原案数字，另以薇诺娜小红书公开卡片与 Glow Recipe 短视频实操，含两轮本地模型审稿记录。
+[另一家品牌的 83 条视频练习](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/lab/research.html) · [研究底稿与复算程序](skincare/lab/)　核对徐爽原案数字，另以薇诺娜小红书公开卡片与 Glow Recipe 短视频实操，含两轮本地模型审稿记录。
 
 ## 建议先看
 

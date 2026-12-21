@@ -1,6 +1,10 @@
-# 从 83 条视频到一张拍摄单
+# 徐爽给护肤品公司做了什么？
 
-[直接打开互动研究页](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/lab/) · [上篇项目全流程](../guide.html)
+[看面部护肤油的一条视频怎么准备](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/lab/) · [上篇项目全流程](../guide.html)
+
+先读 index.html，了解徐爽交付的软件怎么帮编导和摄影师准备同一条小红书视频。
+
+[附录研究页](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/lab/research.html)用另一家品牌的棉片举例，演示换个问题后要不要换镜头。下方数据与程序属于这个附录。
 
 ## 三组独立证据
 
@@ -10,7 +14,7 @@
 
 ## 核验与复用
 
-1. 用浏览器打开 index.html，离线也能筛选和练习。素材仅作观察，未附视频、音轨或第三方图像。
+1. 用浏览器打开 research.html，离线也能筛选和练习。素材仅作观察，未附视频、音轨或第三方图像。
 2. 打开 [catalog.csv](catalog.csv) 检查每组四条的去留。[sample.csv](sample.csv) 包含 249 条预览观察、主标签、疑点、复拍建议和模型对照。选题来自标题和画面，初标按画面判断。三张预览无精确时码。[audit.csv](audit.csv) 另外记录 12、14、20 号在官方播放器的时间点，未逐帧看完全部作品。
 3. [methods.csv](methods.csv) 给出七类与一项暂缓、归纳和留出数。初标由本次研究的视觉模型完成。两次分类模型只读文字，样本含义与人工审核的真值有别。第二轮看过首轮结果，用同一批复测。
 4. 将老板退稿记进 [review.csv](review.csv)，产品和笔记导出字段见 [intake.csv](intake.csv)。正式部署时分开存放内容、按日期采集的表现和审批状态。不要在公开仓库保存客户材料。
