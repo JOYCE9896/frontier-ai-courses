@@ -4,6 +4,10 @@
 
 从谁介绍第一位客户，到一线怎么试、财务怎么买、负责人怎么签收。手册适合个人顾问和小团队。下载本目录的 index.html 即可离线阅读及试算。原始视频、音轨和整本 PDF 未随仓库发布。
 
+## 跨行业案例
+
+[除了拍视频，公司还拿 AI 做什么？](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/industries.html)　八个故事，分别从报价、早餐备餐、专柜对账、工程车询价、交期邮件、网办审核、维修、货车卸货讲起。
+
 ## 案例 28　徐爽为护肤品公司做的小红书写稿软件
 
 [从一条面部护肤油视频看懂这个项目](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/lab/)　软件列出台词和拍摄安排，三人团队负责把视频拍出来、剪好并发布。
