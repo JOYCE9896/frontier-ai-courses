@@ -79,6 +79,7 @@ Stanford、CMU、Harvard、MIT、Berkeley 和 ETH Zürich 2025-2026 学年 AI �
 | [Stanford MS&E 435](https://joyce9896.github.io/frontier-ai-courses/MSE435-Economics-of-the-AI-Supercycle/) | AI 产业经济：钱流向哪里 |
 | [Stanford CS153](https://joyce9896.github.io/frontier-ai-courses/CS153-Frontier-Systems/) | 前沿系统：能源、算力、模型公司与创业 |
 | [BG2 Pod](https://joyce9896.github.io/frontier-ai-courses/BG2-Pod/) | 投资人眼里的 AI：黄仁勋两次长谈、Altman 与 Nadella、ChatGPT、企业 AI、AI 资本开支，7 期 109 节 |
+| [张小珺商业访谈录](https://joyce9896.github.io/frontier-ai-courses/Zhang-Xiaojun-Podcast/) | 2026 年全部 32 期中文长访谈：模型公司、Agent 产品、机器人、AI 研究与投资，356 节 |
 
 ## 资料来源
 
