@@ -8,6 +8,8 @@
 
 [除了拍视频，公司还拿 AI 做什么？](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/industries.html)　八个故事，分别从报价、早餐备餐、专柜对账、工程车询价、交期邮件、网办审核、维修、货车卸货讲起。
 
+[五金厂的报价怎么算，采购的邮件怎么变成表格？](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/orders/)　跟着一笔复购和两封交期邮件看完整过程，附 [Excel 试算表](orders/examples.xlsx)。
+
 ## 案例 28　徐爽为护肤品公司做的小红书写稿软件
 
 [从一条面部护肤油视频看懂这个项目](https://joyce9896.github.io/frontier-ai-courses/FDE-Field-Guide/skincare/lab/)　软件列出台词和拍摄安排，三人团队负责把视频拍出来、剪好并发布。
